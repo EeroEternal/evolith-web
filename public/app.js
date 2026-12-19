@@ -458,17 +458,34 @@ function viewLaunch() {
         <div class="step-card">
           <div class="step-num">1</div>
           <div class="step-body">
-            <div class="step-title">Select LLM model</div>
-            <div class="step-desc">Only models configured on the Worker allowlist can be requested; paths and checkpoints stay on the runner.</div>
-            ${optionCards("model", launchModels.length ? launchModels : (meta.models || []), form.model)}
+            <div class="step-title">Select LLM model <span class="tag">${(meta.models || []).length} registered</span></div>
+            <div class="step-desc">Choose from the registered model catalog. Checkpoints and runtime paths stay on the runner.</div>
+            ${(launchModels.length ? launchModels : (meta.models || [])).length ? `
+              <label class="field">Model
+                <select id="launch-model" data-launch-field="model">
+                  ${(launchModels.length ? launchModels : (meta.models || [])).map((m) => `<option value="${esc(m.id)}" ${m.id === form.model ? "selected" : ""}>${esc(m.label || m.id)}${m.builtin ? " (builtin)" : ""}</option>`).join("")}
+                </select>
+              </label>
+              ${selectedModel?.description ? `<div class="callout mt-16">${esc(selectedModel.description)}</div>` : ""}
+            ` : `<div class="empty"><strong>No models registered</strong>Register a model in Infrastructure first.</div>`}
+            <div class="row mt-16"><button class="btn btn-ghost btn-sm" data-action="nav" data-view="infrastructure">Manage / register models →</button></div>
           </div>
         </div>
         <div class="step-card">
           <div class="step-num">2</div>
           <div class="step-body">
-            <div class="step-title">Select GPU server</div>
-            <div class="step-desc">Public server names are mapped to real SSH hosts inside the Railway sandbox runner. The browser never supplies an SSH target.</div>
-            ${optionCards("server", meta.servers || [], form.server)}
+            <div class="step-title">Select GPU server <span class="tag">${(meta.servers || []).length} registered</span></div>
+            <div class="step-desc">Choose from registered GPU servers. The Runner maps the allowlisted server name to its SSH host and paths.</div>
+            ${(meta.servers || []).length ? `
+              <label class="field">GPU server
+                <select id="launch-server" data-launch-field="server">
+                  ${(meta.servers || []).map((s) => `<option value="${esc(s.id)}" ${s.id === form.server ? "selected" : ""}>${esc(s.label || s.id)}${s.stored ? " (custom)" : " (builtin)"}</option>`).join("")}
+                </select>
+              </label>
+              ${serverInfo?.description ? `<div class="callout mt-16">${esc(serverInfo.description)}</div>` : ""}
+              ${serverInfo?.models?.length ? `<div class="hint mt-16">Supported models on this server: ${esc(serverInfo.models.join(", "))}</div>` : ""}
+            ` : `<div class="empty"><strong>No GPU servers registered</strong>Add a GPU server in Infrastructure first.</div>`}
+            <div class="row mt-16"><button class="btn btn-ghost btn-sm" data-action="nav" data-view="infrastructure">Add / manage GPU servers →</button></div>
           </div>
         </div>
         <div class="step-card">
@@ -1214,8 +1231,13 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("change", (event) => {
   const el = event.target;
-  if (el.name === "model" || el.name === "server" || el.name === "target") {
-    state.launch[el.name] = el.value;
+  if (el.dataset.launchField) {
+    state.launch[el.dataset.launchField] = el.value;
+    render(true);
+    return;
+  }
+  if (el.name === "target") {
+    state.launch.target = el.value;
     render(true);
     return;
   }
