@@ -94,28 +94,56 @@ function initLaunchDefaults() {
   if (!targetIds.includes(state.launch.target)) state.launch.target = targetIds[0] || "preflight";
 }
 
-async function refreshAll() {
-  if (state.loading) return;
+function describeAuthError(error) {
+  if (!error) return "";
+  if (error.status === 401) return "Token rejected (401). The saved token does not match the Worker CONTROL_TOKEN.";
+  if (error.status === 503) return "Worker CONTROL_TOKEN secret is not configured (503).";
+  if (error.status === 0 || /fetch|network|load failed/i.test(error.message || "")) {
+    return `Network/CORS error from ${API}: ${error.message}`;
+  }
+  return `API error ${error.status || ""}: ${error.message}`;
+}
+
+async function loadProtected(expectedToken = state.token) {
+  const [ov, jb] = await Promise.all([api("/api/overview"), api("/api/jobs")]);
+  if (state.token !== expectedToken) return false;
+  state.overview = ov;
+  state.jobs = jb.jobs || [];
+  state.connected = true;
+  state.authError = "";
+  if (!state.selectedJobId && state.jobs.length) state.selectedJobId = state.jobs[0].id;
+  return true;
+}
+
+async function refreshAll(force = false) {
+  if (state.loading && !force) return;
   state.loading = true;
+  const tokenAtStart = state.token;
   try {
     try {
       const res = await fetch(`${API}/api/meta`);
       if (res.ok) state.meta = await res.json();
     } catch { /* keep previous meta */ }
     initLaunchDefaults();
-    if (state.token) {
-      try {
-        const [ov, jb] = await Promise.all([api("/api/overview"), api("/api/jobs")]);
-        state.overview = ov;
-        state.jobs = jb.jobs || [];
-        state.connected = true;
-        if (!state.selectedJobId && state.jobs.length) state.selectedJobId = state.jobs[0].id;
-      } catch (error) {
-        if (error.status === 401 || error.status === 503) state.connected = false;
-      }
-    } else {
-      state.connected = false;
+    if (state.token !== tokenAtStart) {
+      state.loading = false;
+      return refreshAll(true);
     }
+    if (tokenAtStart) {
+      try {
+        await loadProtected(tokenAtStart);
+      } catch (error) {
+        if (state.token !== tokenAtStart) return;
+        if (error.status === 401 || error.status === 503) {
+          state.connected = false;
+        }
+        state.authError = describeAuthError(error);
+      }
+    } else if (state.token === tokenAtStart) {
+      state.connected = false;
+      state.authError = "";
+    }
+    if (state.token !== tokenAtStart) return;
     render();
   } finally {
     state.loading = false;
@@ -227,6 +255,7 @@ function viewDashboard() {
       <div class="card">
         <div class="empty">
           <strong>Control plane locked</strong>
+          ${state.authError ? `<div class="callout callout-warn mb-12" style="text-align:left">${esc(state.authError)}</div>` : ""}
           Enter the <code>CONTROL_TOKEN</code> from <code>.env</code> to load runs and artifacts.
           <div class="mt-16"><button class="btn btn-primary" data-action="open-token">Connect token</button></div>
         </div>
@@ -332,7 +361,7 @@ function viewLaunch() {
     <div class="page-head">
       <div><h1>New optimization workflow</h1><p>Five explicit stages: choose a model, choose a GPU server, choose an observed target, run bounded RSI optimization, and publish a derived image to Aliyun ACR only on promotion.</p></div>
     </div>
-    ${!state.connected ? `<div class="callout callout-warn mb-12">Not connected. <button class="btn btn-sm" data-action="open-token">Connect control token</button> before launching.</div>` : ""}
+    ${!state.connected ? `<div class="callout callout-warn mb-12">Not connected. ${state.authError ? esc(state.authError) : ""} <button class="btn btn-sm" data-action="open-token">Connect control token</button> before launching.</div>` : ""}
     <div class="launch-layout">
       <form id="launch-form" class="steps" onsubmit="return false">
         <div class="step-card">
@@ -751,23 +780,29 @@ document.addEventListener("click", async (event) => {
   }
   if (action === "save-token") {
     const token = $("#token-input").value.trim();
+    $("#token-error").textContent = "";
+    if (!token) {
+      $("#token-error").textContent = "Paste the CONTROL_TOKEN first.";
+      return;
+    }
+    const previous = state.token;
     state.token = token;
     try {
-      if (token) await api("/api/overview");
+      await loadProtected();
       localStorage.setItem("evolith_control_token", token);
-      state.connected = true;
       $("#token-modal").classList.add("hidden");
       toast("Connected");
-      await refreshAll();
+      render(true);
     } catch (error) {
+      state.token = previous;
       state.connected = false;
-      $("#token-error").textContent = error.status === 401 ? "Unauthorized: token does not match the Worker." : `Connection failed: ${error.message}`;
+      $("#token-error").textContent = describeAuthError(error);
     }
     return;
   }
   if (action === "refresh") {
-    await refreshAll();
-    toast("Refreshed");
+    await refreshAll(true);
+    toast(state.connected ? "Refreshed" : (state.authError || "Not connected"));
     return;
   }
   if (action === "launch") {
