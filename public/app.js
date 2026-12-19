@@ -13,10 +13,14 @@ const STATUS_LABEL = {
 };
 
 const state = {
-  token: localStorage.getItem("evolith_control_token") || "",
+  session: localStorage.getItem("evolith_session") || "",
+  user: null,
+  authMode: "login",
+  authError: "",
   meta: null,
   overview: null,
   jobs: [],
+  registry: { servers: [], models: [] },
   selectedJobId: null,
   view: VIEWS.some(([v]) => v === location.hash.slice(1)) ? location.hash.slice(1) : "dashboard",
   jobFilter: "all",
@@ -61,7 +65,10 @@ function money(value) {
 async function api(path, { method = "GET", body } = {}) {
   const res = await fetch(`${API}${path}`, {
     method,
-    headers: { "content-type": "application/json", "x-control-token": state.token },
+    headers: {
+      "content-type": "application/json",
+      ...(state.session ? { authorization: `Bearer ${state.session}` } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   let data = null;
@@ -86,29 +93,39 @@ function initLaunchDefaults() {
       publish: true,
     };
   }
-  const modelIds = (meta.models || []).map((m) => m.id);
   const serverIds = (meta.servers || []).map((s) => s.id);
   const targetIds = (meta.targets || []).map((t) => t.id);
-  if (!modelIds.includes(state.launch.model)) state.launch.model = modelIds[0] || "";
   if (!serverIds.includes(state.launch.server)) state.launch.server = serverIds[0] || "";
+  const serverInfo = (meta.servers || []).find((s) => s.id === state.launch.server);
+  const available = serverInfo?.models?.length
+    ? (meta.models || []).filter((m) => serverInfo.models.includes(m.id))
+    : (meta.models || []);
+  const modelIds = available.map((m) => m.id);
+  if (!modelIds.includes(state.launch.model)) state.launch.model = modelIds[0] || (meta.models?.[0]?.id || "");
   if (!targetIds.includes(state.launch.target)) state.launch.target = targetIds[0] || "preflight";
 }
 
 function describeAuthError(error) {
   if (!error) return "";
-  if (error.status === 401) return "Token rejected (401). The saved token does not match the Worker CONTROL_TOKEN.";
-  if (error.status === 503) return "Worker CONTROL_TOKEN secret is not configured (503).";
+  if (error.status === 401) return "Session expired or invalid. Please sign in again.";
+  if (error.status === 503) return "Server is missing required secrets (503).";
   if (error.status === 0 || /fetch|network|load failed/i.test(error.message || "")) {
     return `Network/CORS error from ${API}: ${error.message}`;
   }
   return `API error ${error.status || ""}: ${error.message}`;
 }
 
-async function loadProtected(expectedToken = state.token) {
-  const [ov, jb] = await Promise.all([api("/api/overview"), api("/api/jobs")]);
-  if (state.token !== expectedToken) return false;
+async function loadProtected(expectedSession = state.session) {
+  const [ov, jb, sr, mr] = await Promise.all([
+    api("/api/overview"),
+    api("/api/jobs"),
+    api("/api/servers"),
+    api("/api/models"),
+  ]);
+  if (state.session !== expectedSession) return false;
   state.overview = ov;
   state.jobs = jb.jobs || [];
+  state.registry = { servers: sr.servers || [], models: mr.models || [] };
   state.connected = true;
   state.authError = "";
   if (!state.selectedJobId && state.jobs.length) state.selectedJobId = state.jobs[0].id;
@@ -118,32 +135,35 @@ async function loadProtected(expectedToken = state.token) {
 async function refreshAll(force = false) {
   if (state.loading && !force) return;
   state.loading = true;
-  const tokenAtStart = state.token;
+  const sessionAtStart = state.session;
   try {
     try {
       const res = await fetch(`${API}/api/meta`);
       if (res.ok) state.meta = await res.json();
     } catch { /* keep previous meta */ }
     initLaunchDefaults();
-    if (state.token !== tokenAtStart) {
+    if (state.session !== sessionAtStart) {
       state.loading = false;
       return refreshAll(true);
     }
-    if (tokenAtStart) {
+    if (sessionAtStart) {
       try {
-        await loadProtected(tokenAtStart);
+        await loadProtected(sessionAtStart);
       } catch (error) {
-        if (state.token !== tokenAtStart) return;
-        if (error.status === 401 || error.status === 503) {
+        if (state.session !== sessionAtStart) return;
+        if (error.status === 401) {
+          localStorage.removeItem("evolith_session");
+          state.session = "";
+          state.user = null;
           state.connected = false;
         }
         state.authError = describeAuthError(error);
       }
-    } else if (state.token === tokenAtStart) {
+    } else if (state.session === sessionAtStart) {
       state.connected = false;
-      state.authError = "";
+      state.user = null;
     }
-    if (state.token !== tokenAtStart) return;
+    if (state.session !== sessionAtStart) return;
     render();
   } finally {
     state.loading = false;
@@ -157,9 +177,14 @@ function selectedJob() {
 function render(force = false) {
   renderNav();
   renderTopbar();
-  if (state.view === "launch" && !force && $("#launch-form")) return;
+  if (!state.user && !force && $("#auth-form")) return;
+  if (state.user && !force && (state.view === "launch" || state.view === "infrastructure") && document.querySelector("main form")) return;
   const activeId = document.activeElement?.id;
   const main = $("#main");
+  if (!state.user) {
+    main.innerHTML = viewAuth();
+    return;
+  }
   main.innerHTML = ({
     dashboard: viewDashboard,
     launch: viewLaunch,
@@ -208,7 +233,7 @@ function renderTopbar() {
   const pill = $("#runner-pill");
   if (!state.connected) {
     pill.className = "pill pill-muted";
-    pill.textContent = "Not connected";
+    pill.textContent = "Runner —";
   } else if (runner?.online) {
     pill.className = "pill pill-online";
     pill.textContent = `Runner online · ${runner.name}`;
@@ -225,11 +250,60 @@ function renderTopbar() {
   const title = VIEWS.find(([v]) => v === state.view);
   const pageTitle = $("#page-title");
   if (pageTitle && title) pageTitle.textContent = title[1];
-  $("#token-btn").textContent = state.connected ? "Token connected · change" : "Connect token";
+  const userPill = $("#user-pill");
+  if (state.user) {
+    userPill.classList.remove("hidden");
+    userPill.className = "pill pill-approved";
+    userPill.textContent = state.user.email;
+  } else {
+    userPill.classList.add("hidden");
+  }
+  const account = $("#sidebar-account");
+  if (state.user) {
+    account.classList.remove("hidden");
+    $("#sidebar-user-name").textContent = state.user.name || state.user.email.split("@")[0];
+    $("#sidebar-user-email").textContent = state.user.email;
+  } else {
+    account.classList.add("hidden");
+  }
 }
 
 function statusPill(status) {
   return `<span class="pill pill-${esc(status)}">${esc(STATUS_LABEL[status] || status)}</span>`;
+}
+
+/* ---------- Auth ---------- */
+function viewAuth() {
+  const isLogin = state.authMode === "login";
+  return `
+    <div class="auth-layout">
+      <section class="hero" style="margin:0">
+        <div class="hero-kicker">Full-stack RSI optimization platform</div>
+        <h1>Optimize GPU inference with measured, gate-approved successors.</h1>
+        <p>Create an account to manage GPU servers, register models, run bounded recursive self-improvement campaigns and publish approved artifacts to Aliyun ACR.</p>
+        <div class="feature-list">
+          <div class="feature-item"><span class="feature-check">✓</span><div><strong>Account control plane</strong><div class="hint">Encrypted password hashing (PBKDF2-SHA256), 30-day sessions and per-user audit trail on every run.</div></div></div>
+          <div class="feature-item"><span class="feature-check">✓</span><div><strong>Dynamic GPU servers &amp; models</strong><div class="hint">Register RTX 5090 / SM120 servers and model checkpoints from the UI; the Railway runner receives allowlisted job configs only.</div></div></div>
+          <div class="feature-item"><span class="feature-check">✓</span><div><strong>Fail-closed promotion gate</strong><div class="hint">&gt;3% gain, 99% paired-bootstrap lower bound, CV ≤10%, 5 AB/BA pairs and 64 exact tokens before any image is pushed.</div></div></div>
+        </div>
+      </section>
+      <section class="card auth-panel">
+        <div class="auth-tabs">
+          <button class="${isLogin ? "active" : ""}" data-action="auth-mode" data-mode="login">Sign in</button>
+          <button class="${!isLogin ? "active" : ""}" data-action="auth-mode" data-mode="register">Create account</button>
+        </div>
+        <h2>${isLogin ? "Welcome back" : "Create your account"}</h2>
+        <p class="muted">${isLogin ? "Sign in to launch workflows and manage infrastructure." : "The first account starts the platform workspace; all accounts can manage servers and models."}</p>
+        <form id="auth-form" class="auth-form mt-16" onsubmit="return false">
+          ${isLogin ? "" : `<label class="field">Name <input id="auth-name" type="text" autocomplete="name" placeholder="Your name" /></label>`}
+          <label class="field">Email <input id="auth-email" type="text" autocomplete="email" placeholder="you@example.com" /></label>
+          <label class="field">Password <input id="auth-password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" placeholder="${isLogin ? "Password" : "At least 8 characters"}" /></label>
+          <p id="auth-error" class="error-text">${esc(state.authError || "")}</p>
+          <button class="btn btn-primary btn-lg btn-block" data-action="auth-submit">${isLogin ? "Sign in" : "Create account"}</button>
+        </form>
+        <div class="hint mt-16">${isLogin ? "No account yet? Switch to Create account above." : "Passwords are hashed before storage; session tokens stay in this browser."}</div>
+      </section>
+    </div>`;
 }
 
 /* ---------- Overview ---------- */
@@ -249,19 +323,6 @@ function viewDashboard() {
         <button class="btn btn-ghost" data-action="nav" data-view="guide">Read the gate rules</button>
       </div>
     </section>`;
-  if (!state.connected) {
-    return `
-      ${hero}
-      <div class="card">
-        <div class="empty">
-          <strong>Control plane locked</strong>
-          ${state.authError ? `<div class="callout callout-warn mb-12" style="text-align:left">${esc(state.authError)}</div>` : ""}
-          Enter the <code>CONTROL_TOKEN</code> from <code>.env</code> to load runs and artifacts.
-          <div class="mt-16"><button class="btn btn-primary" data-action="open-token">Connect token</button></div>
-        </div>
-      </div>
-      <div class="mt-16">${gateCard()}</div>`;
-  }
   const active = (counts.queued || 0) + (counts.claimed || 0) + (counts.running || 0) + (counts.publishing || 0);
   const statCards = `
     <div class="grid cols-4">
@@ -353,6 +414,10 @@ function viewLaunch() {
   initLaunchDefaults();
   const form = state.launch;
   const selectedTarget = (meta.targets || []).find((t) => t.id === form.target);
+  const serverInfo = (meta.servers || []).find((s) => s.id === form.server);
+  const launchModels = serverInfo?.models?.length
+    ? (meta.models || []).filter((m) => serverInfo.models.includes(m.id))
+    : (meta.models || []);
   const selectedModel = (meta.models || []).find((m) => m.id === form.model);
   const selectedServer = (meta.servers || []).find((s) => s.id === form.server);
   const gate = meta.gate || {};
@@ -361,7 +426,6 @@ function viewLaunch() {
     <div class="page-head">
       <div><h1>New optimization workflow</h1><p>Five explicit stages: choose a model, choose a GPU server, choose an observed target, run bounded RSI optimization, and publish a derived image to Aliyun ACR only on promotion.</p></div>
     </div>
-    ${!state.connected ? `<div class="callout callout-warn mb-12">Not connected. ${state.authError ? esc(state.authError) : ""} <button class="btn btn-sm" data-action="open-token">Connect control token</button> before launching.</div>` : ""}
     <div class="launch-layout">
       <form id="launch-form" class="steps" onsubmit="return false">
         <div class="step-card">
@@ -369,7 +433,7 @@ function viewLaunch() {
           <div class="step-body">
             <div class="step-title">Select LLM model</div>
             <div class="step-desc">Only models configured on the Worker allowlist can be requested; paths and checkpoints stay on the runner.</div>
-            ${optionCards("model", meta.models || [], form.model)}
+            ${optionCards("model", launchModels.length ? launchModels : (meta.models || []), form.model)}
           </div>
         </div>
         <div class="step-card">
@@ -428,7 +492,7 @@ function viewLaunch() {
           <div class="summary-row"><span class="summary-key">Publish</span><span class="summary-val">${isPreflight ? "never (preflight)" : (form.publish ? "ACR on promotion" : "disabled")}</span></div>
           <div class="summary-row"><span class="summary-key">Gate</span><span class="summary-val">&gt; ${esc(gate.min_gain_pct)}% gain · ${esc(gate.lower_bound_pct)}% LB · CV ≤ ${esc(gate.max_cv_pct)}%</span></div>
         </div>
-        <button class="btn btn-primary btn-lg btn-block" data-action="launch" ${state.connected ? "" : "disabled"}>Launch workflow</button>
+        <button class="btn btn-primary btn-lg btn-block" data-action="launch" ${state.user ? "" : "disabled"}>Launch workflow</button>
         <div class="hint mt-16">${isPreflight ? "Preflight performs no GPU optimization and never publishes an image." : "Runs asynchronously on the Railway sandbox; follow progress in Runs."}</div>
         <div class="callout mt-16">Secrets stay on the runner: the browser only selects allowlisted names.</div>
       </aside>
@@ -607,6 +671,7 @@ function renderJobDetail() {
       <div class="kv-item"><div class="kv-label">GPU server</div><div class="kv-value">${esc(job.server)}</div></div>
       <div class="kv-item"><div class="kv-label">Target</div><div class="kv-value">${esc(job.target)}</div></div>
       <div class="kv-item"><div class="kv-label">Publish</div><div class="kv-value">${job.publish ? "requested" : "disabled"}</div></div>
+      <div class="kv-item"><div class="kv-label">Requested by</div><div class="kv-value small">${esc(job.createdBy || "—")}</div></div>
       <div class="kv-item"><div class="kv-label">Created</div><div class="kv-value small">${fmtTime(job.createdAt)}</div></div>
       <div class="kv-item"><div class="kv-label">Updated</div><div class="kv-value small">${fmtTime(job.updatedAt)}</div></div>
       <div class="kv-item"><div class="kv-label">Budgets</div><div class="kv-value small">${job.budgets ? `${job.budgets.cycles}c · ${job.budgets.evaluations}e · ${job.budgets.model_evaluations}m · ${job.budgets.time_budget}s` : "—"}</div></div>
@@ -625,10 +690,6 @@ function renderJobDetail() {
 
 /* ---------- Artifacts ---------- */
 function viewArtifacts() {
-  if (!state.connected) {
-    return `<div class="page-head"><div><h1>Artifacts</h1><p>Approved policies and ACR images live here.</p></div></div>
-      <div class="card"><div class="empty"><strong>Connect to view artifacts</strong><button class="btn btn-primary" data-action="open-token">Connect token</button></div></div>`;
-  }
   const approved = state.jobs.filter((j) => j.result?.approved === true);
   const trials = state.jobs.filter((j) => j.result?.summary?.latest_policy);
   const acr = state.meta?.acr || "not configured";
@@ -674,9 +735,16 @@ function viewArtifacts() {
 function viewInfrastructure() {
   const meta = state.meta || {};
   const runner = state.overview?.runner;
+  const servers = state.registry.servers || [];
+  const models = state.registry.models || [];
+  const modelsCatalog = meta.models || [];
+  const modelPathInputs = modelsCatalog.map((m) => `
+    <label class="field">${esc(m.label || m.id)} path <input type="text" data-server-model="${esc(m.id)}" placeholder="/models/${esc(m.id)}" /></label>
+  `).join("");
   return `
     <div class="page-head">
-      <div><h1>Infrastructure</h1><p>Allowlisted models, GPU servers, target capabilities, runner heartbeat and the ACR destination. Secrets never reach this page.</p></div>
+      <div><h1>Infrastructure</h1><p>Manage the Railway sandbox runner, registered GPU servers and model catalog. Secrets (SSH keys, ACR password, runner token) never reach this page.</p></div>
+      <div class="row"><button class="btn btn-ghost" data-action="refresh">Refresh</button></div>
     </div>
     <div class="grid cols-2">
       <div class="card">
@@ -685,33 +753,93 @@ function viewInfrastructure() {
           <div class="kv-item"><div class="kv-label">Name</div><div class="kv-value">${esc(runner.name)}</div></div>
           <div class="kv-item"><div class="kv-label">Last heartbeat</div><div class="kv-value">${timeAgo(runner.lastSeen)}</div><div class="small muted">${fmtTime(runner.lastSeen)}</div></div>
           <div class="kv-item"><div class="kv-label">Repo path</div><div class="kv-value mono" style="font-size:12px">${esc(runner.repo || "—")}</div></div>
-          <div class="kv-item"><div class="kv-label">Configured servers</div><div class="kv-value">${esc((runner.servers || []).join(", ") || "—")}</div></div>
-          <div class="kv-item"><div class="kv-label">Configured models</div><div class="kv-value">${esc((runner.models || []).join(", ") || "—")}</div></div>
+          <div class="kv-item"><div class="kv-label">Env servers</div><div class="kv-value">${esc((runner.servers || []).join(", ") || "—")}</div></div>
         </div>` : `<div class="empty"><strong>Runner has not checked in</strong>The Railway sandbox runner publishes a heartbeat every 10 seconds.</div>`}
-        <div class="callout mt-16">The sandbox is CPU-only. Real GPU work is dispatched over a persistent SSH ControlMaster connection to the selected GPU server; SSH keys and ACR credentials stay in the sandbox environment.</div>
+        <div class="callout mt-16">The sandbox is CPU-only. Real GPU work runs over persistent SSH to the selected GPU server; new servers use the SSH key already installed on the runner.</div>
       </div>
       <div class="card">
         <div class="card-title-row"><h2>Aliyun ACR destination</h2></div>
         <div class="copy-row"><code>${esc(meta.acr || "not configured")}</code>${meta.acr ? `<button class="btn btn-sm" data-action="copy" data-copy="${esc(meta.acr)}">Copy</button>` : ""}</div>
-        <div class="hint mt-16">The runner builds a derived image (<code>FROM scratch</code> plus the approved policy manifest) on the GPU server and pushes only after promotion. Registry credentials are stored on the runner only.</div>
+        <div class="hint mt-16">After promotion, the runner builds a derived image on the GPU server (<code>FROM base_image</code> + approved policy manifest) and pushes a tag named after the run.</div>
       </div>
     </div>
+
+    <div class="card mt-16">
+      <div class="card-title-row"><h2>GPU server registry</h2><span class="hint">${servers.length} available</span></div>
+      <div class="grid cols-2">
+        ${servers.map((server) => {
+          const cfg = server.config || server.runner || {};
+          const runnerInfo = server.runner || null;
+          const modelIds = server.models || Object.keys((cfg.models) || {});
+          return `<div class="registry-card">
+            <div class="registry-head">
+              <div>
+                <div class="registry-title">${esc(server.label || server.id)} <span class="tag ${server.stored ? "tag-custom" : ""}">${server.stored ? "custom" : "builtin"}</span></div>
+                <div class="hint">${esc(server.description || "")}</div>
+              </div>
+              ${server.stored ? `<button class="btn btn-sm btn-danger" data-action="delete-server" data-id="${esc(server.id)}">Delete</button>` : ""}
+            </div>
+            <div class="registry-meta">
+              <div>id: <b>${esc(server.id)}</b></div>
+              <div>SSH: <b>${esc(cfg.remote || "—")}:${esc(cfg.port || 22)}</b></div>
+              <div>Models: <b>${esc(modelIds.join(", ") || "—")}</b></div>
+              ${cfg.remote_repo ? `<div>remote_repo: <b>${esc(cfg.remote_repo)}</b></div>` : ""}
+              ${cfg.local_repo ? `<div>local_repo: <b>${esc(cfg.local_repo)}</b></div>` : ""}
+              ${cfg.nccl_library ? `<div>NCCL: <b>${esc(cfg.nccl_library)}</b></div>` : ""}
+              ${cfg.base_image ? `<div>base image: <b>${esc(cfg.base_image)}</b></div>` : ""}
+              ${Object.keys(cfg.models || {}).length ? `<div>model paths: <b>${esc(Object.entries(cfg.models).map(([k, v]) => `${k} → ${v.model}`).join("; "))}</b></div>` : ""}
+            </div>
+          </div>`;
+        }).join("") || `<div class="empty">No GPU servers registered yet. Add one below.</div>`}
+      </div>
+      <details class="mt-16">
+        <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--primary)">+ Add GPU server</summary>
+        <form id="server-form" class="form-grid mt-16" onsubmit="return false">
+          <label class="field">Server id <input id="srv-id" type="text" placeholder="bodesi-5090" /></label>
+          <label class="field">Label <input id="srv-label" type="text" placeholder="bodesi-5090 (8x RTX 5090)" /></label>
+          <label class="field wide">Description <input id="srv-description" type="text" placeholder="Hardware / runtime notes" /></label>
+          <label class="field">SSH remote <input id="srv-remote" type="text" placeholder="bodesi@host.example" /></label>
+          <label class="field">SSH port <input id="srv-port" type="number" min="1" max="65535" value="22" /></label>
+          <label class="field">local_repo (runner) <input id="srv-local-repo" type="text" placeholder="/opt/qwen-ultrafast" /></label>
+          <label class="field">remote_repo (GPU host) <input id="srv-remote-repo" type="text" placeholder="/home/user/evolith-web/qwen-ultrafast" /></label>
+          <label class="field">NCCL library path <input id="srv-nccl" type="text" placeholder="/home/user/evolith-web/libnccl.so.2" /></label>
+          <label class="field">Base image <input id="srv-base-image" type="text" value="scratch" /></label>
+          <label class="field">Contracts per cycle <input id="srv-contracts" type="number" min="1" max="8" value="3" /></label>
+          <label class="field">Model pairs <input id="srv-pairs" type="number" min="5" max="19" value="5" /></label>
+          <div class="wide form-grid">${modelPathInputs || `<div class="hint">Register a model first, then add its checkpoint path here.</div>`}</div>
+          <div class="wide row"><button class="btn btn-primary" data-action="add-server">Register GPU server</button><span class="hint">Only the allowlisted names and paths cross from the browser; SSH keys stay on the runner.</span></div>
+        </form>
+      </details>
+    </div>
+
     <div class="grid cols-2 mt-16">
       <div class="card">
-        <div class="card-title-row"><h2>Models</h2><span class="hint">${(meta.models || []).length} configured</span></div>
-        <div class="flow-list">${(meta.models || []).map((m) => `
-          <div class="kv-item"><div class="option-title">${esc(m.label || m.id)} <span class="mono faint small">${esc(m.id)}</span></div><div class="option-desc">${esc(m.description || "")}</div></div>`).join("") || `<div class="empty">No models configured</div>`}</div>
+        <div class="card-title-row"><h2>Model registry</h2><span class="hint">${models.length} available</span></div>
+        <div class="flow-list">
+          ${models.map((m) => `<div class="registry-card">
+            <div class="registry-head">
+              <div><div class="registry-title">${esc(m.label || m.id)} ${m.builtin ? '<span class="tag">builtin</span>' : '<span class="tag tag-custom">custom</span>'}</div>
+              <div class="mono faint small">${esc(m.id)}</div>
+              <div class="hint mt-16">${esc(m.description || "")}</div></div>
+              ${m.builtin ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-model" data-id="${esc(m.id)}">Delete</button>`}
+            </div>
+          </div>`).join("") || `<div class="empty">No models registered</div>`}
+        </div>
+        <details class="mt-16">
+          <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--primary)">+ Register model</summary>
+          <form id="model-form" class="form-grid mt-16" onsubmit="return false">
+            <label class="field">Model id <input id="model-id" type="text" placeholder="qwen38-flash-next" /></label>
+            <label class="field">Label <input id="model-label" type="text" placeholder="Qwen3.8-Flash-Next NVFP4" /></label>
+            <label class="field wide">Description <input id="model-description" type="text" placeholder="Runtime, sharding and gate notes" /></label>
+            <div class="wide row"><button class="btn btn-primary" data-action="add-model">Register model</button></div>
+          </form>
+        </details>
       </div>
       <div class="card">
-        <div class="card-title-row"><h2>GPU servers</h2><span class="hint">${(meta.servers || []).length} configured</span></div>
-        <div class="flow-list">${(meta.servers || []).map((s) => `
-          <div class="kv-item"><div class="option-title">${esc(s.label || s.id)} <span class="mono faint small">${esc(s.id)}</span></div><div class="option-desc">${esc(s.description || "")}</div></div>`).join("") || `<div class="empty">No servers configured</div>`}</div>
+        <div class="card-title-row"><h2>Optimization targets</h2><span class="hint">capability families</span></div>
+        <div class="flow-list">${(meta.targets || []).map((t) => `
+          <div class="kv-item"><div class="option-title">${esc(t.label || t.id)}</div><div class="mono faint small">${esc(t.id)}</div><div class="option-desc mt-16">${esc(t.description || "")}</div></div>`).join("")}</div>
       </div>
-    </div>
-    <div class="card mt-16">
-      <div class="card-title-row"><h2>Optimization targets</h2><span class="hint">capability families</span></div>
-      <div class="grid cols-3">${(meta.targets || []).map((t) => `
-        <div class="kv-item"><div class="option-title">${esc(t.label || t.id)}</div><div class="mono faint small">${esc(t.id)}</div><div class="option-desc mt-16">${esc(t.description || "")}</div></div>`).join("")}</div>
     </div>`;
 }
 
@@ -758,6 +886,44 @@ function viewGuide() {
 }
 
 /* ---------- interactions ---------- */
+async function finishAuth(data) {
+  state.session = data.token;
+  state.user = data.user;
+  state.authError = "";
+  localStorage.setItem("evolith_session", data.token);
+  state.connected = true;
+  await refreshAll(true);
+  render(true);
+}
+
+async function authSubmit() {
+  const email = ($("#auth-email")?.value || "").trim();
+  const password = $("#auth-password")?.value || "";
+  const name = ($("#auth-name")?.value || "").trim();
+  const errorEl = $("#auth-error");
+  if (!email || !password) {
+    if (errorEl) errorEl.textContent = "Email and password are required.";
+    return;
+  }
+  if (state.authMode === "register" && password.length < 8) {
+    if (errorEl) errorEl.textContent = "Password must be at least 8 characters.";
+    return;
+  }
+  try {
+    const data = state.authMode === "register"
+      ? await api("/api/auth/register", { method: "POST", body: { email, password, name } })
+      : await api("/api/auth/login", { method: "POST", body: { email, password } });
+    await finishAuth(data);
+    toast(state.authMode === "register" ? "Account created" : "Signed in");
+  } catch (error) {
+    let message = describeAuthError(error);
+    if (error.message === "invalid_credentials") message = "Invalid email or password.";
+    if (error.message === "email_exists") message = "An account with this email already exists.";
+    state.authError = message;
+    if (errorEl) errorEl.textContent = message;
+  }
+}
+
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
@@ -767,46 +933,112 @@ document.addEventListener("click", async (event) => {
     go(target.dataset.view);
     return;
   }
-  if (action === "open-token") {
-    $("#token-modal").classList.remove("hidden");
-    $("#token-input").value = state.token;
-    $("#token-error").textContent = "";
-    $("#token-input").focus();
+  if (action === "auth-mode") {
+    state.authMode = target.dataset.mode === "register" ? "register" : "login";
+    state.authError = "";
+    render(true);
     return;
   }
-  if (action === "close-token") {
-    $("#token-modal").classList.add("hidden");
+  if (action === "auth-submit") {
+    await authSubmit();
     return;
   }
-  if (action === "save-token") {
-    const token = $("#token-input").value.trim();
-    $("#token-error").textContent = "";
-    if (!token) {
-      $("#token-error").textContent = "Paste the CONTROL_TOKEN first.";
-      return;
-    }
-    const previous = state.token;
-    state.token = token;
-    try {
-      await loadProtected();
-      localStorage.setItem("evolith_control_token", token);
-      $("#token-modal").classList.add("hidden");
-      toast("Connected");
-      render(true);
-    } catch (error) {
-      state.token = previous;
-      state.connected = false;
-      $("#token-error").textContent = describeAuthError(error);
-    }
+  if (action === "logout") {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
+    localStorage.removeItem("evolith_session");
+    localStorage.removeItem("evolith_control_token");
+    state.session = "";
+    state.user = null;
+    state.connected = false;
+    state.overview = null;
+    state.jobs = [];
+    state.selectedJobId = null;
+    state.authError = "";
+    render(true);
+    toast("Signed out");
     return;
   }
   if (action === "refresh") {
     await refreshAll(true);
-    toast(state.connected ? "Refreshed" : (state.authError || "Not connected"));
+    toast(state.connected ? "Refreshed" : (state.authError || "Not signed in"));
     return;
   }
   if (action === "launch") {
     await launchJob(target);
+    return;
+  }
+  if (action === "add-model") {
+    try {
+      const created = await api("/api/models", {
+        method: "POST",
+        body: {
+          id: $("#model-id")?.value || "",
+          label: $("#model-label")?.value || "",
+          description: $("#model-description")?.value || "",
+        },
+      });
+      toast(`Registered model ${created.id}`);
+      await refreshAll(true);
+      render(true);
+    } catch (error) {
+      toast(`Register model failed: ${error.message}`);
+    }
+    return;
+  }
+  if (action === "delete-model") {
+    if (!confirm(`Delete custom model ${target.dataset.id}?`)) return;
+    try {
+      await api(`/api/models/${target.dataset.id}`, { method: "DELETE" });
+      toast("Model deleted");
+      await refreshAll(true);
+      render(true);
+    } catch (error) {
+      toast(`Delete model failed: ${error.message}`);
+    }
+    return;
+  }
+  if (action === "add-server") {
+    try {
+      const models = {};
+      for (const input of document.querySelectorAll("[data-server-model]")) {
+        const value = input.value.trim();
+        if (value) models[input.dataset.serverModel] = { model: value };
+      }
+      const created = await api("/api/servers", {
+        method: "POST",
+        body: {
+          id: $("#srv-id")?.value || "",
+          label: $("#srv-label")?.value || "",
+          description: $("#srv-description")?.value || "",
+          remote: $("#srv-remote")?.value || "",
+          port: Number($("#srv-port")?.value || 22),
+          local_repo: $("#srv-local-repo")?.value || "",
+          remote_repo: $("#srv-remote-repo")?.value || "",
+          nccl_library: $("#srv-nccl")?.value || "",
+          base_image: $("#srv-base-image")?.value || "scratch",
+          contracts_per_cycle: Number($("#srv-contracts")?.value || 3),
+          model_pairs: Number($("#srv-pairs")?.value || 5),
+          models,
+        },
+      });
+      toast(`Registered server ${created.id}`);
+      await refreshAll(true);
+      render(true);
+    } catch (error) {
+      toast(`Register server failed: ${error.message}`);
+    }
+    return;
+  }
+  if (action === "delete-server") {
+    if (!confirm(`Delete custom server ${target.dataset.id}?`)) return;
+    try {
+      await api(`/api/servers/${target.dataset.id}`, { method: "DELETE" });
+      toast("Server deleted");
+      await refreshAll(true);
+      render(true);
+    } catch (error) {
+      toast(`Delete server failed: ${error.message}`);
+    }
     return;
   }
   if (action === "select-job") {
@@ -825,7 +1057,7 @@ document.addEventListener("click", async (event) => {
       const created = await api(`/api/jobs/${target.dataset.id}/retry`, { method: "POST" });
       toast(`Queued retry ${created.id}`);
       state.selectedJobId = created.id;
-      await refreshAll();
+      await refreshAll(true);
       go("jobs");
     } catch (error) {
       toast(`Retry failed: ${error.message}`);
@@ -838,7 +1070,7 @@ document.addEventListener("click", async (event) => {
       await api(`/api/jobs/${target.dataset.id}`, { method: "DELETE" });
       if (state.selectedJobId === target.dataset.id) state.selectedJobId = null;
       toast("Run deleted");
-      await refreshAll();
+      await refreshAll(true);
     } catch (error) {
       toast(`Delete failed: ${error.message}`);
     }
@@ -883,8 +1115,8 @@ document.addEventListener("input", (event) => {
 });
 
 async function launchJob(button) {
-  if (!state.connected) {
-    toast("Connect the control token first");
+  if (!state.user) {
+    toast("Sign in before launching a workflow");
     return;
   }
   button.disabled = true;
@@ -907,7 +1139,7 @@ async function launchJob(button) {
     });
     toast(`Queued run ${created.id}`);
     state.selectedJobId = created.id;
-    await refreshAll();
+    await refreshAll(true);
     go("jobs");
   } catch (error) {
     toast(`Launch failed: ${error.message}`);
@@ -924,7 +1156,17 @@ window.addEventListener("hashchange", () => {
 });
 
 (async function init() {
-  await refreshAll();
+  if (state.session) {
+    try {
+      const me = await api("/api/auth/me");
+      state.user = me.user;
+    } catch {
+      localStorage.removeItem("evolith_session");
+      state.session = "";
+      state.user = null;
+    }
+  }
+  await refreshAll(true);
   setInterval(() => {
     if (!document.hidden) refreshAll();
   }, 4000);

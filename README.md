@@ -16,6 +16,12 @@ End-to-end flow:
    `approved-*.json`; the runner builds a derived image on the GPU server and
    pushes it. No approved artifact → job ends `no_approved`, nothing is pushed.
 
+## Accounts & dynamic infrastructure
+
+- Register/sign in at https://evolith.dev (PBKDF2-SHA256 password hashes, 30-day bearer sessions). Every account can launch workflows and manage the model/GPU-server registry.
+- `Infrastructure` lets you register models and add GPU servers (SSH remote/port, local/remote repo paths, NCCL library, base image, checkpoint paths). Custom server configs are stored in Durable Object storage and passed only to the authenticated runner on job claim; SSH keys and ACR credentials remain in the sandbox environment.
+- Admin APIs: `/api/auth/register`, `/api/auth/login`, `/api/models`, `/api/servers`, `/api/users`.
+
 Secret boundaries:
 
 - Browser/Worker: `CONTROL_TOKEN` (launch/read jobs), `RUNNER_TOKEN` (claim/events).

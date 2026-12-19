@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 
 const MAX_EVENTS = 200;
+const SESSION_DAYS = 30;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ID_RE = /^[a-z0-9][a-z0-9._-]{1,39}$/;
+const REMOTE_RE = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/;
+const PATH_RE = /^\/[A-Za-z0-9._/@:-]+$/;
 
 function json(data, status = 200) {
   return Response.json(data, { status });
@@ -16,6 +21,31 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
+const enc = new TextEncoder();
+function bytesToB64(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
+function b64ToBytes(value) {
+  return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+}
+function randomHex(bytes = 32) {
+  const arr = crypto.getRandomValues(new Uint8Array(bytes));
+  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function hashPassword(password, saltB64) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: b64ToBytes(saltB64), iterations: 100000, hash: "SHA-256" },
+    key,
+    256,
+  );
+  return bytesToB64(bits);
+}
+
 function parseList(raw) {
   try {
     const parsed = JSON.parse(raw || "[]");
@@ -25,19 +55,49 @@ function parseList(raw) {
   }
 }
 
-function meta(env) {
+function publicUser(user) {
+  return { id: user.id, email: user.email, name: user.name || "", createdAt: user.createdAt };
+}
+
+function publicServer(server, stored) {
   return {
-    models: parseList(env.EVOLITH_MODELS),
-    servers: parseList(env.EVOLITH_SERVERS),
+    id: server.id,
+    label: server.label || server.id,
+    description: server.description || "",
+    models: server.models ? Object.keys(server.models) : (server.models_list || []),
+    stored,
+    config: stored ? server : undefined,
+  };
+}
+
+function metaGate() {
+  return { min_gain_pct: 3, lower_bound_pct: 99, max_cv_pct: 10, model_pairs_min: 5, tokens_required: 64 };
+}
+
+async function mergedMeta(env, ops) {
+  const storedModels = await ops.listStoredModels();
+  const models = parseList(env.EVOLITH_MODELS).map((m) => ({ ...m, builtin: true }));
+  for (const m of storedModels) {
+    const existing = models.findIndex((x) => x.id === m.id);
+    if (existing >= 0) models[existing] = { ...m, builtin: true };
+    else models.push({ id: m.id, label: m.label || m.id, description: m.description || "", builtin: false });
+  }
+  const storedServers = await ops.listStoredServers();
+  const servers = parseList(env.EVOLITH_SERVERS).map((s) => ({
+    id: s.id, label: s.label || s.id, description: s.description || "", models: s.models || [], stored: false,
+  }));
+  for (const s of storedServers) {
+    const summary = publicServer(s, true);
+    const index = servers.findIndex((x) => x.id === s.id);
+    if (index >= 0) servers[index] = { ...servers[index], ...summary };
+    else servers.push(summary);
+  }
+  return {
+    models,
+    servers,
     targets: parseList(env.EVOLITH_TARGETS),
     acr: env.EVOLITH_ACR_PUBLIC || "",
-    gate: {
-      min_gain_pct: 3,
-      lower_bound_pct: 99,
-      max_cv_pct: 10,
-      model_pairs_min: 5,
-      tokens_required: 64,
-    },
+    gate: metaGate(),
   };
 }
 
@@ -49,27 +109,46 @@ function auth(req, expected, header) {
   return null;
 }
 
+async function currentAuth(req, env, ops) {
+  const header = req.headers.get("authorization") || "";
+  if (!header.startsWith("Bearer ")) return null;
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const session = await ops.getSession(tokenHash);
+  if (!session) return null;
+  const user = await ops.getUser(session.userId);
+  if (!user) return null;
+  return { user: publicUser(user), tokenHash };
+}
+
+async function requireUser(req, env, ops) {
+  const result = await currentAuth(req, env, ops);
+  if (!result) return { denied: json({ error: "unauthorized" }, 401) };
+  return result;
+}
+
 function clampInt(value, min, max, fallback) {
   const n = Number.parseInt(value, 10);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
 }
 
-function validateJob(body, env) {
+function validateJob(body, env, meta) {
   if (!body || typeof body !== "object") return { error: "body must be a JSON object" };
-  const m = meta(env);
   const model = String(body.model || "");
   const server = String(body.server || "");
   const target = String(body.target || "");
-  if (!m.models.some((x) => x.id === model)) return { error: "unknown model" };
-  if (!m.servers.some((x) => x.id === server)) return { error: "unknown server" };
-  if (!m.targets.some((x) => x.id === target)) return { error: "unknown target" };
+  if (!meta.models.some((x) => x.id === model)) return { error: "unknown model" };
+  if (!meta.servers.some((x) => x.id === server)) return { error: "unknown server" };
+  if (!meta.targets.some((x) => x.id === target)) return { error: "unknown target" };
   const b = body.budgets && typeof body.budgets === "object" ? body.budgets : {};
   return {
     job: {
       model,
       server,
       target,
+      createdBy: String(body.createdBy || ""),
       publish: body.publish === true,
       budgets: {
         cycles: clampInt(b.cycles, 1, 8, 2),
@@ -81,6 +160,58 @@ function validateJob(body, env) {
   };
 }
 
+function validateServerInput(body, meta) {
+  if (!body || typeof body !== "object") return { error: "invalid body" };
+  const id = String(body.id || "").trim().toLowerCase();
+  if (!ID_RE.test(id)) return { error: "id must be 2-40 chars [a-z0-9._-]" };
+  const label = String(body.label || id).trim().slice(0, 80);
+  const description = String(body.description || "").trim().slice(0, 300);
+  const remote = String(body.remote || "").trim();
+  if (!REMOTE_RE.test(remote)) return { error: "remote must be user@host" };
+  const port = clampInt(body.port, 1, 65535, 22);
+  const fields = {};
+  for (const key of ["local_repo", "remote_repo", "nccl_library"]) {
+    const value = String(body[key] || "").trim();
+    if (!PATH_RE.test(value)) return { error: `${key} must be an absolute path without spaces` };
+    fields[key] = value;
+  }
+  const baseImage = String(body.base_image || "scratch").trim();
+  if (!/^[A-Za-z0-9._/@:-]+$/.test(baseImage)) return { error: "base_image is invalid" };
+  const modelPaths = body.models && typeof body.models === "object" ? body.models : {};
+  const models = {};
+  for (const [modelId, value] of Object.entries(modelPaths)) {
+    const path = String(typeof value === "string" ? value : value?.model || "").trim();
+    if (!path) continue;
+    if (!meta.models.some((m) => m.id === modelId)) return { error: `unknown model in server mapping: ${modelId}` };
+    if (!PATH_RE.test(path)) return { error: `model path for ${modelId} must be an absolute path` };
+    models[modelId] = { model: path };
+  }
+  if (!Object.keys(models).length) return { error: "at least one model path is required" };
+  const controlPath = String(body.control_path || "/tmp/evolith-ssh.sock").trim();
+  if (!PATH_RE.test(controlPath)) return { error: "control_path must be an absolute path" };
+  return {
+    server: {
+      id, label, description, remote, port,
+      ...fields,
+      base_image: baseImage,
+      control_path: controlPath,
+      contracts_per_cycle: clampInt(body.contracts_per_cycle, 1, 8, 3),
+      model_pairs: clampInt(body.model_pairs, 5, 19, 5),
+      models,
+      updatedAt: Date.now(),
+    },
+  };
+}
+
+function validateModelInput(body) {
+  if (!body || typeof body !== "object") return { error: "invalid body" };
+  const id = String(body.id || "").trim().toLowerCase();
+  if (!ID_RE.test(id)) return { error: "id must be 2-40 chars [a-z0-9._-]" };
+  const label = String(body.label || id).trim().slice(0, 100);
+  const description = String(body.description || "").trim().slice(0, 400);
+  return { model: { id, label, description } };
+}
+
 function summarize(job) {
   return {
     id: job.id,
@@ -89,6 +220,7 @@ function summarize(job) {
     target: job.target,
     publish: job.publish,
     budgets: job.budgets,
+    createdBy: job.createdBy || "",
     status: job.status,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
@@ -99,6 +231,7 @@ function summarize(job) {
 }
 
 export class JobBoard extends DurableObject {
+  // ---- jobs ----
   async createJob(input) {
     const id = crypto.randomUUID().slice(0, 8);
     const now = Date.now();
@@ -118,7 +251,7 @@ export class JobBoard extends DurableObject {
     const stored = await this.ctx.storage.list({ prefix: "job:" });
     return [...stored.values()]
       .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, 50)
+      .slice(0, 100)
       .map(summarize);
   }
 
@@ -168,11 +301,13 @@ export class JobBoard extends DurableObject {
     return summarize(job);
   }
 
+  // ---- runner heartbeat ----
   async setRunner(payload) {
     const runner = {
       name: String(payload.name || "runner").slice(0, 80),
       servers: Array.isArray(payload.servers) ? payload.servers.map(String).slice(0, 32) : [],
       models: Array.isArray(payload.models) ? payload.models.map(String).slice(0, 32) : [],
+      server_details: Array.isArray(payload.server_details) ? payload.server_details.slice(0, 16) : [],
       repo: String(payload.repo || "").slice(0, 200),
       lastSeen: Date.now(),
     };
@@ -183,6 +318,95 @@ export class JobBoard extends DurableObject {
   async getRunner() {
     return (await this.ctx.storage.get("runner")) || null;
   }
+
+  // ---- users & sessions ----
+  async createUser({ email, name, passwordHash, salt }) {
+    const normalized = String(email || "").toLowerCase();
+    if (await this.ctx.storage.get(`email:${normalized}`)) return { error: "email_exists" };
+    const id = crypto.randomUUID().slice(0, 8);
+    const user = { id, email: normalized, name: String(name || ""), passwordHash, salt, createdAt: Date.now() };
+    await this.ctx.storage.put(`user:${id}`, user);
+    await this.ctx.storage.put(`email:${normalized}`, id);
+    return { user: publicUser(user) };
+  }
+
+  async getUserByEmail(email) {
+    const id = await this.ctx.storage.get(`email:${String(email || "").toLowerCase()}`);
+    if (!id) return null;
+    return (await this.ctx.storage.get(`user:${id}`)) || null;
+  }
+
+  async getUser(id) {
+    return (await this.ctx.storage.get(`user:${id}`)) || null;
+  }
+
+  async listUsers() {
+    const stored = await this.ctx.storage.list({ prefix: "user:" });
+    return [...stored.values()].sort((a, b) => a.createdAt - b.createdAt).map(publicUser);
+  }
+
+  async deleteUser(id) {
+    const user = await this.ctx.storage.get(`user:${id}`);
+    if (!user) return { deleted: false };
+    await this.ctx.storage.delete(`user:${id}`);
+    await this.ctx.storage.delete(`email:${user.email}`);
+    return { deleted: true };
+  }
+
+  async createSession({ tokenHash, userId, expiresAt }) {
+    await this.ctx.storage.put(`session:${tokenHash}`, { userId, expiresAt });
+    return { ok: true };
+  }
+
+  async getSession(tokenHash) {
+    const session = await this.ctx.storage.get(`session:${tokenHash}`);
+    if (!session) return null;
+    if (session.expiresAt < Date.now()) {
+      await this.ctx.storage.delete(`session:${tokenHash}`);
+      return null;
+    }
+    return session;
+  }
+
+  async deleteSession(tokenHash) {
+    await this.ctx.storage.delete(`session:${tokenHash}`);
+    return { ok: true };
+  }
+
+  // ---- dynamic models & servers ----
+  async saveModel(model) {
+    await this.ctx.storage.put(`model:${model.id}`, model);
+    return model;
+  }
+
+  async listStoredModels() {
+    const stored = await this.ctx.storage.list({ prefix: "model:" });
+    return [...stored.values()];
+  }
+
+  async deleteModel(id) {
+    await this.ctx.storage.delete(`model:${id}`);
+    return { deleted: true };
+  }
+
+  async saveServer(server) {
+    await this.ctx.storage.put(`server:${server.id}`, server);
+    return server;
+  }
+
+  async listStoredServers() {
+    const stored = await this.ctx.storage.list({ prefix: "server:" });
+    return [...stored.values()];
+  }
+
+  async getServer(id) {
+    return (await this.ctx.storage.get(`server:${id}`)) || null;
+  }
+
+  async deleteServer(id) {
+    await this.ctx.storage.delete(`server:${id}`);
+    return { deleted: true };
+  }
 }
 
 function corsHeaders(req, env) {
@@ -191,7 +415,7 @@ function corsHeaders(req, env) {
   const allow = allowed.includes(origin) ? origin : "";
   return {
     ...(allow ? { "access-control-allow-origin": allow } : {}),
-    "access-control-allow-headers": "content-type, x-control-token, x-runner-token",
+    "access-control-allow-headers": "content-type, authorization, x-runner-token",
     "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
     "access-control-max-age": "600",
     vary: "origin",
@@ -210,8 +434,8 @@ function stub(env) {
 }
 
 function opsStub(env) {
-  // separate DO instance created after this deploy, so it runs the latest JobBoard code
-  return env.JOBS.get(env.JOBS.idFromName("ops-v1"));
+  // new DO instance created after this deploy, so it runs the latest JobBoard code
+  return env.JOBS.get(env.JOBS.idFromName("ops-v2"));
 }
 
 export default {
@@ -237,9 +461,10 @@ async function route(req, env, board, ops, path) {
     return json({ ok: true, service: "evolith-api" });
   }
   if (req.method === "GET" && path === "/api/meta") {
-    return json(meta(env));
+    return json(await mergedMeta(env, ops));
   }
 
+  // ---- runner routes ----
   const runnerClaim = path === "/api/runner/claim" && req.method === "POST";
   const runnerHeartbeat = path === "/api/runner/heartbeat" && req.method === "POST";
   const runnerEventMatch = path.match(/^\/api\/runner\/jobs\/([a-f0-9-]{1,64})\/events$/);
@@ -257,7 +482,9 @@ async function route(req, env, board, ops, path) {
       let body = {};
       try { body = await req.json(); } catch { body = {}; }
       const job = await board.claimJob(body.runner || "runner");
-      return job ? json({ job }) : new Response(null, { status: 204 });
+      if (!job) return new Response(null, { status: 204 });
+      const serverConfig = await ops.getServer(job.server);
+      return json({ job: { ...job, server_config: serverConfig || null } });
     }
     const id = runnerEventMatch[1];
     let body;
@@ -266,9 +493,64 @@ async function route(req, env, board, ops, path) {
     return job ? json({ job }) : json({ error: "not_found" }, 404);
   }
 
+  // ---- auth ----
+  if (path === "/api/auth/register" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const name = String(body.name || "").trim().slice(0, 80);
+    if (!EMAIL_RE.test(email) || email.length > 200) return json({ error: "invalid email" }, 400);
+    if (password.length < 8 || password.length > 200) return json({ error: "password must be at least 8 characters" }, 400);
+    const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+    const passwordHash = await hashPassword(password, salt);
+    const created = await ops.createUser({ email, name, passwordHash, salt });
+    if (created.error) return json({ error: created.error }, 409);
+    const token = randomHex(32);
+    const tokenHash = await sha256Hex(token);
+    await ops.createSession({ tokenHash, userId: created.user.id, expiresAt: Date.now() + SESSION_DAYS * 86400000 });
+    return json({ token, user: created.user }, 201);
+  }
+  if (path === "/api/auth/login" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const user = await ops.getUserByEmail(email);
+    if (!user) return json({ error: "invalid_credentials" }, 401);
+    const hash = await hashPassword(password, user.salt);
+    if (!safeEqual(hash, user.passwordHash)) return json({ error: "invalid_credentials" }, 401);
+    const token = randomHex(32);
+    const tokenHash = await sha256Hex(token);
+    await ops.createSession({ tokenHash, userId: user.id, expiresAt: Date.now() + SESSION_DAYS * 86400000 });
+    return json({ token, user: publicUser(user) });
+  }
+  if (path === "/api/auth/logout" && req.method === "POST") {
+    const authResult = await requireUser(req, env, ops);
+    if (authResult.denied) return authResult.denied;
+    await ops.deleteSession(authResult.tokenHash);
+    return json({ ok: true });
+  }
+  if (path === "/api/auth/me" && req.method === "GET") {
+    const authResult = await requireUser(req, env, ops);
+    if (authResult.denied) return authResult.denied;
+    return json({ user: authResult.user });
+  }
+  if (path === "/api/auth/account" && req.method === "DELETE") {
+    const authResult = await requireUser(req, env, ops);
+    if (authResult.denied) return authResult.denied;
+    await ops.deleteSession(authResult.tokenHash);
+    await ops.deleteUser(authResult.user.id);
+    return json({ deleted: true });
+  }
+
+  // ---- authenticated control plane ----
+  const userAuth = await requireUser(req, env, ops);
+  if (userAuth.denied) return userAuth.denied;
+  const user = userAuth.user;
+  const meta = await mergedMeta(env, ops);
+
   if (path === "/api/overview" && req.method === "GET") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     const jobs = await board.listJobs();
     const runner = await ops.getRunner();
     const counts = { total: jobs.length, queued: 0, claimed: 0, running: 0, publishing: 0, succeeded: 0, no_approved: 0, failed: 0 };
@@ -288,30 +570,23 @@ async function route(req, env, board, ops, path) {
   }
 
   if (path === "/api/jobs" && req.method === "GET") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     return json({ jobs: await board.listJobs() });
   }
   if (path === "/api/jobs" && req.method === "POST") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     let body;
     try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
-    const checked = validateJob(body, env);
+    body.createdBy = user.email;
+    const checked = validateJob(body, env, meta);
     if (checked.error) return json({ error: checked.error }, 400);
     return json(await board.createJob(checked.job), 201);
   }
   const jobMatch = path.match(/^\/api\/jobs\/([a-f0-9-]{1,64})$/);
   if (jobMatch && req.method === "GET") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     const job = await board.getJob(jobMatch[1]);
     return job ? json(job) : json({ error: "not_found" }, 404);
   }
   const retryMatch = path.match(/^\/api\/jobs\/([a-f0-9-]{1,64})\/retry$/);
   if (retryMatch && req.method === "POST") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     const existing = await board.getJob(retryMatch[1]);
     if (!existing) return json({ error: "not_found" }, 404);
     const checked = validateJob({
@@ -320,14 +595,63 @@ async function route(req, env, board, ops, path) {
       target: existing.target,
       publish: existing.publish,
       budgets: existing.budgets,
-    }, env);
+      createdBy: user.email,
+    }, env, meta);
     if (checked.error) return json({ error: checked.error }, 400);
     return json(await board.createJob(checked.job), 201);
   }
   if (jobMatch && req.method === "DELETE") {
-    const denied = auth(req, env.CONTROL_TOKEN, "x-control-token");
-    if (denied) return denied;
     return json(await board.removeJob(jobMatch[1]));
+  }
+
+  // ---- model registry ----
+  if (path === "/api/models" && req.method === "GET") {
+    return json({ models: meta.models });
+  }
+  if (path === "/api/models" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const checked = validateModelInput(body);
+    if (checked.error) return json({ error: checked.error }, 400);
+    return json(await ops.saveModel(checked.model), 201);
+  }
+  const modelMatch = path.match(/^\/api\/models\/([a-z0-9._-]{1,40})$/);
+  if (modelMatch && req.method === "DELETE") {
+    if (parseList(env.EVOLITH_MODELS).some((m) => m.id === modelMatch[1])) {
+      return json({ error: "builtin_model_cannot_be_deleted" }, 400);
+    }
+    return json(await ops.deleteModel(modelMatch[1]));
+  }
+
+  // ---- server registry ----
+  if (path === "/api/servers" && req.method === "GET") {
+    const runner = await ops.getRunner();
+    const details = runner?.server_details || [];
+    const servers = meta.servers.map((s) => ({
+      ...s,
+      runner: details.find((d) => d.id === s.id) || null,
+    }));
+    return json({ servers });
+  }
+  if (path === "/api/servers" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const checked = validateServerInput(body, meta);
+    if (checked.error) return json({ error: checked.error }, 400);
+    return json(await ops.saveServer(checked.server), 201);
+  }
+  const serverMatch = path.match(/^\/api\/servers\/([a-z0-9._-]{1,40})$/);
+  if (serverMatch && req.method === "DELETE") {
+    return json(await ops.deleteServer(serverMatch[1]));
+  }
+
+  if (path === "/api/users" && req.method === "GET") {
+    return json({ users: await ops.listUsers() });
+  }
+  const userMatch = path.match(/^\/api\/users\/([a-f0-9-]{1,32})$/);
+  if (userMatch && req.method === "DELETE") {
+    if (userMatch[1] === user.id) return json({ error: "use /api/auth/account to delete your own account" }, 400);
+    return json(await ops.deleteUser(userMatch[1]));
   }
   return json({ error: "not_found" }, 404);
 }

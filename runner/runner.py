@@ -318,7 +318,7 @@ def run_job(job: dict) -> None:
     target = job["target"]
     emit_event(job_id, "status", f"starting {target} on {job['server']}", status="running")
     cfg = servers()
-    server = cfg.get(job["server"])
+    server = job.get("server_config") or cfg.get(job["server"])
 
     if target == "preflight":
         preflight(job, server)
@@ -418,11 +418,26 @@ def heartbeat_payload() -> dict:
         for server in cfg.values() if isinstance(server, dict)
         for model_id in (server.get("models") or {}).keys()
     })
+    details = []
+    for server_id, server in sorted(cfg.items()):
+        if not isinstance(server, dict):
+            continue
+        details.append({
+            "id": server_id,
+            "remote": server.get("remote", ""),
+            "port": server.get("port", 22),
+            "local_repo": server.get("local_repo", ""),
+            "remote_repo": server.get("remote_repo", ""),
+            "nccl_library": server.get("nccl_library", ""),
+            "base_image": server.get("base_image", ""),
+            "models": sorted((server.get("models") or {}).keys()),
+        })
     return {
         "name": RUNNER_NAME,
         "repo": str(REPO),
         "servers": sorted(cfg.keys()),
         "models": models,
+        "server_details": details,
     }
 
 

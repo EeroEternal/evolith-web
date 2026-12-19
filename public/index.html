@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Evolith — RSI Optimization Platform</title>
-  <link rel="stylesheet" href="./style.css?v=20261219e" />
+  <link rel="stylesheet" href="./style.css?v=20261219g" />
 </head>
 <body>
   <div class="app-shell">
@@ -25,7 +25,11 @@
           <div class="runner-card-title"><span id="sidebar-runner-dot" class="dot dot-muted"></span> Railway sandbox</div>
           <div id="sidebar-runner-text" class="small muted">Checking runner…</div>
         </div>
-        <button class="btn btn-ghost btn-block" data-action="open-token" id="token-btn">Connect token</button>
+        <div id="sidebar-account" class="account-card hidden">
+          <div id="sidebar-user-name" class="account-name"></div>
+          <div id="sidebar-user-email" class="small muted"></div>
+          <button class="btn btn-ghost btn-sm btn-block mt-16" data-action="logout">Sign out</button>
+        </div>
       </div>
     </aside>
 
@@ -37,6 +41,7 @@
           <span id="page-title" class="page-title">Overview</span>
         </div>
         <div class="topbar-right">
+          <span id="user-pill" class="pill pill-muted hidden"></span>
           <span id="runner-pill" class="pill pill-muted">Runner offline</span>
           <button class="btn btn-sm btn-ghost" data-action="refresh">Refresh</button>
         </div>
@@ -47,19 +52,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="token-title">
-    <div class="modal-card">
-      <h2 id="token-title">Connect to the control plane</h2>
-      <p class="muted">Paste the <code>CONTROL_TOKEN</code> from <code>.env</code>. It stays in this browser's localStorage and is sent only to <code>api.evolith.dev</code>.</p>
-      <input id="token-input" type="password" autocomplete="off" placeholder="Control token" />
-      <p id="token-error" class="error-text"></p>
-      <div class="modal-actions">
-        <button class="btn btn-ghost" data-action="close-token">Cancel</button>
-        <button class="btn btn-primary" data-action="save-token">Connect</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="./app.js?v=20261219e" type="module"></script>
+  <script src="./app.js?v=20261219g" type="module"></script>
 </body>
 </html>
