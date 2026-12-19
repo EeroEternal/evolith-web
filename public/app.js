@@ -1044,7 +1044,7 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (action === "logout") {
-    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
+    const oldSession = state.session;
     localStorage.removeItem("evolith_session");
     localStorage.removeItem("evolith_control_token");
     state.session = "";
@@ -1054,9 +1054,17 @@ document.addEventListener("click", async (event) => {
     state.jobs = [];
     state.selectedJobId = null;
     state.authError = "";
+    state.notice = "";
+    state.authMode = "login";
     $("#account-popover")?.classList.add("hidden");
     render(true);
     toast("Signed out");
+    if (oldSession) {
+      fetch(`${API}/api/auth/logout`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${oldSession}` },
+      }).catch(() => {});
+    }
     return;
   }
   if (action === "refresh") {
