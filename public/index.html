@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Evolith — RSI Optimization Platform</title>
-  <link rel="stylesheet" href="./style.css?v=20261219j" />
+  <link rel="stylesheet" href="./style.css?v=20261219k" />
 </head>
 <body>
   <div class="app-shell">
@@ -25,10 +25,27 @@
           <div class="runner-card-title"><span id="sidebar-runner-dot" class="dot dot-muted"></span> Railway sandbox</div>
           <div id="sidebar-runner-text" class="small muted">Checking runner…</div>
         </div>
-        <div id="sidebar-account" class="account-card hidden">
-          <div id="sidebar-user-name" class="account-name"></div>
-          <div id="sidebar-user-email" class="small muted"></div>
-          <button class="btn btn-ghost btn-sm btn-block mt-16" data-action="logout">Sign out</button>
+        <div id="sidebar-account" class="account-menu hidden">
+          <button class="account-trigger" data-action="toggle-account-menu" aria-haspopup="menu" aria-expanded="false">
+            <span id="sidebar-avatar" class="avatar">U</span>
+            <span class="account-trigger-text">
+              <span id="sidebar-user-name" class="account-name"></span>
+              <span id="sidebar-user-email" class="small muted"></span>
+            </span>
+            <svg class="account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="account-popover" class="account-popover hidden" role="menu">
+            <div class="account-popover-head">
+              <span id="popover-avatar" class="avatar">U</span>
+              <span class="account-trigger-text">
+                <span id="popover-name" class="account-name"></span>
+                <span id="popover-email" class="small muted"></span>
+                <span id="popover-verified" class="verified-tag">Email verified</span>
+              </span>
+            </div>
+            <div class="account-popover-sep"></div>
+            <button class="menu-item menu-item-danger" role="menuitem" data-action="logout">Sign out</button>
+          </div>
         </div>
       </div>
     </aside>
@@ -41,7 +58,6 @@
           <span id="page-title" class="page-title">Overview</span>
         </div>
         <div class="topbar-right">
-          <span id="user-pill" class="pill pill-muted hidden"></span>
           <span id="runner-pill" class="pill pill-muted">Runner offline</span>
           <button class="btn btn-sm btn-primary" data-action="nav" data-view="launch">+ New workflow</button>
           <button class="btn btn-sm btn-ghost" data-action="refresh">Refresh</button>
@@ -53,6 +69,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=20261219j" type="module"></script>
+  <script src="./app.js?v=20261219k" type="module"></script>
 </body>
 </html>

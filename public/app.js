@@ -255,21 +255,23 @@ function renderTopbar() {
   const title = VIEWS.find(([v]) => v === state.view);
   const pageTitle = $("#page-title");
   if (pageTitle && title) pageTitle.textContent = title[1];
-  const userPill = $("#user-pill");
-  if (state.user) {
-    userPill.classList.remove("hidden");
-    userPill.className = "pill pill-approved";
-    userPill.textContent = state.user.email;
-  } else {
-    userPill.classList.add("hidden");
-  }
   const account = $("#sidebar-account");
   if (state.user) {
     account.classList.remove("hidden");
-    $("#sidebar-user-name").textContent = state.user.name || state.user.email.split("@")[0];
+    const displayName = state.user.name || state.user.email.split("@")[0];
+    const initials = (displayName.match(/[A-Za-z0-9]/g) || ["U"]).slice(0, 2).join("").toUpperCase();
+    $("#sidebar-user-name").textContent = displayName;
     $("#sidebar-user-email").textContent = state.user.email;
+    $("#sidebar-avatar").textContent = initials;
+    $("#popover-avatar").textContent = initials;
+    $("#popover-name").textContent = displayName;
+    $("#popover-email").textContent = state.user.email;
+    $("#popover-verified").style.display = state.user.emailVerified === false ? "none" : "inline-block";
   } else {
     account.classList.add("hidden");
+    $("#account-popover").classList.add("hidden");
+    const trigger = $(".account-trigger");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
   }
 }
 
@@ -1034,6 +1036,13 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
+  if (action === "toggle-account-menu") {
+    event.stopPropagation();
+    const popover = $("#account-popover");
+    const open = popover.classList.toggle("hidden") === false;
+    $(".account-trigger")?.setAttribute("aria-expanded", String(open));
+    return;
+  }
   if (action === "logout") {
     try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
     localStorage.removeItem("evolith_session");
@@ -1045,6 +1054,7 @@ document.addEventListener("click", async (event) => {
     state.jobs = [];
     state.selectedJobId = null;
     state.authError = "";
+    $("#account-popover")?.classList.add("hidden");
     render(true);
     toast("Signed out");
     return;
@@ -1174,6 +1184,23 @@ document.addEventListener("click", async (event) => {
     } catch {
       toast("Clipboard unavailable");
     }
+  }
+});
+
+document.addEventListener("click", (event) => {
+  const popover = $("#account-popover");
+  if (!popover || popover.classList.contains("hidden")) return;
+  if (event.target.closest("#sidebar-account")) return;
+  popover.classList.add("hidden");
+  $(".account-trigger")?.setAttribute("aria-expanded", "false");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const popover = $("#account-popover");
+  if (popover && !popover.classList.contains("hidden")) {
+    popover.classList.add("hidden");
+    $(".account-trigger")?.setAttribute("aria-expanded", "false");
   }
 });
 
