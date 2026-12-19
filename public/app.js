@@ -228,7 +228,7 @@ const ICONS = {
 };
 
 function renderNav() {
-  $("#nav").innerHTML = VIEWS.map(([id, label]) =>
+  $("#nav").innerHTML = VIEWS.filter(([id]) => id !== "launch").map(([id, label]) =>
     `<button class="${state.view === id ? "active" : ""}" data-action="nav" data-view="${id}">${ICONS[id] || ""}<span>${label}</span></button>`
   ).join("");
 }
