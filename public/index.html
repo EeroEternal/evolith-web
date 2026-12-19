@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Evolith — RSI Optimization Platform</title>
+  <link rel="stylesheet" href="./style.css?v=20261219d" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand" data-action="nav" data-view="dashboard">
+        <span class="brand-mark">E</span>
+        <span>
+          <span class="brand-name">EVOLITH<span>.dev</span></span>
+          <span class="brand-sub">RSI Optimization Platform</span>
+        </span>
+      </div>
+
+      <div class="sidebar-label">Workspace</div>
+      <nav id="nav" class="nav"></nav>
+
+      <div class="sidebar-footer">
+        <div class="runner-card">
+          <div class="runner-card-title"><span id="sidebar-runner-dot" class="dot dot-muted"></span> Railway sandbox</div>
+          <div id="sidebar-runner-text" class="small muted">Checking runner…</div>
+        </div>
+        <button class="btn btn-ghost btn-block" data-action="open-token" id="token-btn">Connect token</button>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="crumb">Evolith</span>
+          <span class="crumb-sep">/</span>
+          <span id="page-title" class="page-title">Overview</span>
+        </div>
+        <div class="topbar-right">
+          <span id="runner-pill" class="pill pill-muted">Runner offline</span>
+          <button class="btn btn-sm btn-ghost" data-action="refresh">Refresh</button>
+        </div>
+      </header>
+      <main id="main" class="main"></main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="token-title">
+    <div class="modal-card">
+      <h2 id="token-title">Connect to the control plane</h2>
+      <p class="muted">Paste the <code>CONTROL_TOKEN</code> from <code>.env</code>. It stays in this browser's localStorage and is sent only to <code>api.evolith.dev</code>.</p>
+      <input id="token-input" type="password" autocomplete="off" placeholder="Control token" />
+      <p id="token-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-action="close-token">Cancel</button>
+        <button class="btn btn-primary" data-action="save-token">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=20261219d" type="module"></script>
+</body>
+</html>
