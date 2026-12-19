@@ -29,9 +29,9 @@
   "vars": {
     "EVOLITH_ALLOWED_ORIGIN": "https://evolith.dev,https://www.evolith.dev,https://evolith.pages.dev,http://localhost:8788",
     "EVOLITH_ACR_PUBLIC": "crpi-gypmpeezce9cnlw4.cn-hangzhou.personal.cr.aliyuncs.com/xengine/xengine",
-    "EVOLITH_MODELS": "[{\"id\":\"qwen38-flash-next\",\"label\":\"Qwen3.8-Flash-Next NVFP4\",\"description\":\"Qwen3.8-Flash-Next NVFP4 checkpoint \\u00b7 SM120 8-GPU runtime, TP=8 + EP=8, exact-token gate (64 tokens).\",\"runtime\":\"qwen-ultrafast\"}]",
-    "EVOLITH_SERVERS": "[{\"id\":\"bodesi-5090\",\"label\":\"bodesi-5090\",\"description\":\"8x NVIDIA GeForce RTX 5090 (32 GB) \\u00b7 CUDA 13 \\u00b7 Nsight Systems 2026.1 \\u00b7 isolated repo /home/bodesi/evolith-web/qwen-ultrafast\"}]",
-    "EVOLITH_TARGETS": "[{\"id\":\"preflight\",\"label\":\"Preflight\",\"description\":\"Checks the Railway runner, evolith CLI and SSH/nvidia-smi on the selected GPU server. Performs no optimization.\"},{\"id\":\"qwen-gemv-policy\",\"label\":\"Qwen GEMV row-packing policy\",\"description\":\"Observes exact GEMV contracts with Nsight, benchmarks row packing, then verifies against the incumbent with 5 AB/BA full-model pairs.\"},{\"id\":\"qwen-nccl-policy\",\"label\":\"Qwen NCCL allreduce policy\",\"description\":\"Observes the allreduce share with Nsight and searches NCCL algorithm/protocol plus host one-shot reduction, gated by full-model AB/BA.\"}]",
+    "EVOLITH_MODELS": "[]",
+    "EVOLITH_SERVERS": "[]",
+    "EVOLITH_TARGETS": "[{\"id\":\"preflight\",\"label\":\"Preflight\",\"description\":\"Checks the Railway runner, evolith CLI and SSH/nvidia-smi on the selected GPU server. Performs no optimization.\"}]",
     "EVOLITH_EMAIL_FROM": "noreply@evolith.dev"
   },
   "send_email": [

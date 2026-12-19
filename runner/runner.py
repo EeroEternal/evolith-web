@@ -28,7 +28,6 @@ REPO = Path(os.environ.get("EVOLITH_REPO_DIR", "/opt/evolith")).resolve()
 STATE = Path(os.environ.get("EVOLITH_RUNNER_STATE", "/tmp/evolith-runner")).resolve()
 POLL_SECONDS = float(os.environ.get("EVOLITH_POLL_SECONDS", "5"))
 RUNNER_NAME = os.environ.get("EVOLITH_RUNNER_NAME", socket.gethostname())
-REAL_TARGETS = {"qwen-gemv-policy", "qwen-nccl-policy"}
 
 
 def servers() -> dict:
@@ -122,80 +121,6 @@ def ssh_run(server: dict, remote_cmd: str, *, input_bytes: bytes | None = None, 
 def tail(text: str, limit: int = 1200) -> str:
     text = text.strip()
     return text[-limit:]
-
-
-def run_streamed(cmd: list[str], job_id: str, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int, str, float]:
-    started = time.time()
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    lines: list[str] = []
-    last_post = 0.0
-    assert proc.stdout is not None
-    try:
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            lines.append(line)
-            if time.time() - last_post >= 1.0 and line.strip():
-                emit_event(job_id, "log", line, status="running")
-                last_post = time.time()
-            if time.time() - started > timeout:
-                proc.kill()
-                raise TimeoutError(f"command exceeded time budget {timeout}s")
-        rc = proc.wait(timeout=30)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    if lines:
-        emit_event(job_id, "log", tail("\n".join(lines[-20:]), 3800), status="running")
-    return rc, "\n".join(lines), started
-
-
-def command_for(job: dict, server: dict, out_dir: Path) -> tuple[list[str], dict[str, str], int]:
-    target = job["target"]
-    budgets = job.get("budgets", {})
-    model_id = job["model"]
-    model_entry = (server.get("models") or {}).get(model_id)
-    if model_entry is None:
-        single = server.get("model")
-        if single:
-            model_entry = {"model": single, "adapter": target}
-        else:
-            raise ValueError(f"model {model_id!r} is not configured for server {job['server']!r}")
-
-    model_path = str(model_entry.get("model", ""))
-    if not model_path:
-        raise ValueError(f"model path missing for {model_id!r} on server {job['server']!r}")
-
-    cli = cli_cmd()
-    base = [
-        *cli,
-        "qwen-autoevolve" if target == "qwen-gemv-policy" else "qwen-nccl-evolve",
-        "--remote", str(server["remote"]),
-        "--port", str(int(server.get("port", 22))),
-        "--local-repo", str(server["local_repo"]),
-        "--remote-repo", str(server["remote_repo"]),
-        "--model", model_path,
-        "--nccl-library", str(server["nccl_library"]),
-        "--output", str(out_dir),
-        "--cycles", str(budgets.get("cycles", 2)),
-        "--evaluations", str(budgets.get("evaluations", 18)),
-        "--model-evaluations", str(budgets.get("model_evaluations", 2)),
-        "--time-budget", str(budgets.get("time_budget", 2400)),
-    ]
-    base.extend(["--control-path", str(server.get("control_path", "/tmp/evolith-ssh.sock"))])
-    if target == "qwen-gemv-policy":
-        base.extend(["--contracts-per-cycle", str(int(server.get("contracts_per_cycle", 3)))])
-        base.extend(["--model-pairs", str(int(server.get("model_pairs", 5)))])
-    env = dict(os.environ)
-    env["EVOLITH_RUNNER_JOB"] = job["id"]
-    return base, env, int(budgets.get("time_budget", 2400)) + 180
 
 
 def last_json_object(text: str) -> dict | None:
@@ -324,54 +249,7 @@ def run_job(job: dict) -> None:
         preflight(job, server)
         return
 
-    if target not in REAL_TARGETS:
-        raise ValueError(f"unsupported target {target!r}")
-    if server is None:
-        raise ValueError(
-            f"server {job['server']!r} is not configured on the runner; set EVOLITH_GPU_SERVERS"
-        )
-
-    out_dir = STATE / "outputs" / job_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ensure_ssh_master(server)
-    cmd, env, timeout = command_for(job, server, out_dir)
-    emit_event(job_id, "command", " ".join(shlex.quote(c) for c in cmd), status="running")
-    rc, output, started = run_streamed(cmd, job_id, REPO, env, timeout)
-    if rc != 0:
-        raise RuntimeError(f"evolith exited {rc}: {tail(output)}")
-
-    summary = collect_summary(out_dir, output)
-    approved = find_approved(out_dir, started)
-    if approved is None:
-        result = {
-            "approved": False,
-            "output_dir": str(out_dir),
-            "summary": summary,
-            "note": "no approved artifact; nothing was published",
-        }
-        emit_event(job_id, "done", "run completed without an approved successor", status="no_approved", result=result)
-        return
-
-    result = {
-        "approved": True,
-        "artifact": str(approved.relative_to(out_dir)),
-        "output_dir": str(out_dir),
-        "summary": summary,
-    }
-    try:
-        result["policy"] = json.loads(approved.read_text())
-    except (OSError, json.JSONDecodeError):
-        pass
-    if not job.get("publish"):
-        result["image"] = ""
-        result["note"] = "publish disabled for this job"
-        emit_event(job_id, "done", f"approved artifact: {result['artifact']} (publish skipped)", status="succeeded", result=result)
-        return
-
-    emit_event(job_id, "publish", "promotion approved; building and pushing image to ACR", status="publishing")
-    image_ref = publish_image(job, server, approved)
-    result["image"] = image_ref
-    emit_event(job_id, "done", f"published {image_ref}", status="succeeded", result=result)
+    raise ValueError(f"no optimization adapter configured for target {target!r}")
 
 
 def preflight(job: dict, server: dict | None) -> None:

@@ -536,8 +536,8 @@ function viewLaunch() {
           <div class="summary-row"><span class="summary-key">Publish</span><span class="summary-val">${isPreflight ? "never (preflight)" : (form.publish ? "ACR on promotion" : "disabled")}</span></div>
           <div class="summary-row"><span class="summary-key">Gate</span><span class="summary-val">&gt; ${esc(gate.min_gain_pct)}% gain · ${esc(gate.lower_bound_pct)}% LB · CV ≤ ${esc(gate.max_cv_pct)}%</span></div>
         </div>
-        <button class="btn btn-primary btn-lg btn-block" data-action="launch" ${state.user ? "" : "disabled"}>Launch workflow</button>
-        <div class="hint mt-16">${isPreflight ? "Preflight performs no GPU optimization and never publishes an image." : "Runs asynchronously on the Railway sandbox; follow progress in Runs."}</div>
+        <button class="btn btn-primary btn-lg btn-block" data-action="launch" ${state.user && (launchModels.length || (meta.models || []).length) && (meta.servers || []).length ? "" : "disabled"}>Launch workflow</button>
+        <div class="hint mt-16">${!(launchModels.length || (meta.models || []).length) || !(meta.servers || []).length ? "Register at least one model and one GPU server in Infrastructure before launching." : isPreflight ? "Preflight performs no GPU optimization and never publishes an image." : "Runs asynchronously on the Railway sandbox; follow progress in Runs."}</div>
         <div class="callout mt-16">Secrets stay on the runner: the browser only selects allowlisted names.</div>
       </aside>
     </div>`;
@@ -844,8 +844,8 @@ function viewInfrastructure() {
           <label class="field wide">Description <input id="srv-description" type="text" placeholder="Hardware / runtime notes" /></label>
           <label class="field">SSH remote <input id="srv-remote" type="text" placeholder="bodesi@host.example" /></label>
           <label class="field">SSH port <input id="srv-port" type="number" min="1" max="65535" value="22" /></label>
-          <label class="field">local_repo (runner) <input id="srv-local-repo" type="text" placeholder="/opt/qwen-ultrafast" /></label>
-          <label class="field">remote_repo (GPU host) <input id="srv-remote-repo" type="text" placeholder="/home/user/evolith-web/qwen-ultrafast" /></label>
+          <label class="field">local_repo (runner) <input id="srv-local-repo" type="text" placeholder="/opt/runtime" /></label>
+          <label class="field">remote_repo (GPU host) <input id="srv-remote-repo" type="text" placeholder="/home/user/evolith-web/runtime" /></label>
           <label class="field">NCCL library path <input id="srv-nccl" type="text" placeholder="/home/user/evolith-web/libnccl.so.2" /></label>
           <label class="field">Base image <input id="srv-base-image" type="text" value="scratch" /></label>
           <label class="field">Contracts per cycle <input id="srv-contracts" type="number" min="1" max="8" value="3" /></label>
@@ -872,8 +872,8 @@ function viewInfrastructure() {
         <details class="mt-16">
           <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--primary)">+ Register model</summary>
           <form id="model-form" class="form-grid mt-16" onsubmit="return false">
-            <label class="field">Model id <input id="model-id" type="text" placeholder="qwen38-flash-next" /></label>
-            <label class="field">Label <input id="model-label" type="text" placeholder="Qwen3.8-Flash-Next NVFP4" /></label>
+            <label class="field">Model id <input id="model-id" type="text" placeholder="model-id" /></label>
+            <label class="field">Label <input id="model-label" type="text" placeholder="Model display name" /></label>
             <label class="field wide">Description <input id="model-description" type="text" placeholder="Runtime, sharding and gate notes" /></label>
             <div class="wide row"><button class="btn btn-primary" data-action="add-model">Register model</button></div>
           </form>

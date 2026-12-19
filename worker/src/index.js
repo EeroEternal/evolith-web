@@ -544,7 +544,7 @@ function withCors(req, env, response) {
 
 function stub(env) {
   // shortcut: existing DO instances keep old code across deploys; bump the name suffix when changing JobBoard methods
-  return env.JOBS.get(env.JOBS.idFromName("global-v3"));
+  return env.JOBS.get(env.JOBS.idFromName("global-v4"));
 }
 
 function opsStub(env) {
