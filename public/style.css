@@ -412,3 +412,23 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary)
 @media (max-width: 860px) { .auth-layout { grid-template-columns: 1fr; } }
 .link-btn { border: 0; background: transparent; padding: 0; color: var(--primary); font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .link-btn:hover { color: var(--primary-2); }
+
+/* ---------- Auth shell: no sidebar/topbar on login pages ---------- */
+body.auth-shell .sidebar,
+body.auth-shell .topbar { display: none; }
+body.auth-shell .app-shell { display: block; min-height: 100vh; }
+body.auth-shell .workspace { min-height: 100vh; }
+body.auth-shell .main {
+  max-width: 1120px;
+  min-height: 100vh;
+  padding: 36px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+body.auth-shell .auth-layout { width: 100%; margin: 0 auto; align-items: stretch; }
+body.auth-shell .auth-layout .hero { display: flex; flex-direction: column; justify-content: center; padding: 34px; }
+body.auth-shell .auth-panel { padding: 32px; }
+@media (max-width: 860px) {
+  body.auth-shell .main { padding: 20px 14px; justify-content: flex-start; }
+}

@@ -179,6 +179,7 @@ function selectedJob() {
 }
 
 function render(force = false) {
+  document.body.classList.toggle("auth-shell", !state.user);
   renderNav();
   renderTopbar();
   if (!state.user && !force && $("#auth-form")) return;
