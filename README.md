@@ -20,6 +20,10 @@ End-to-end flow:
 
 - Register/sign in at https://evolith.dev (PBKDF2-SHA256 password hashes, 30-day bearer sessions). Every account can launch workflows and manage the model/GPU-server registry.
 - `Infrastructure` lets you register models and add GPU servers (SSH remote/port, local/remote repo paths, NCCL library, base image, checkpoint paths). Custom server configs are stored in Durable Object storage and passed only to the authenticated runner on job claim; SSH keys and ACR credentials remain in the sandbox environment.
+- Email verification and password reset use Cloudflare Email Service (`send_email` binding `EMAIL`, sender `noreply@evolith.dev`, sending domain `evolith.dev` enabled with SPF/DKIM/DMARC).
+  - Register creates an unverified account and emails a 24-hour verification link (`/?verify=<token>`); login is refused with `403 email_not_verified` until verified.
+  - Verify: `POST /api/auth/verify` `{token}`; resend: `POST /api/auth/resend-verification` `{email}` (30s cooldown).
+  - Forgot: `POST /api/auth/forgot-password` `{email}`; reset: `POST /api/auth/reset-password` `{token,password}` (30-minute link, invalidates existing sessions).
 - Admin APIs: `/api/auth/register`, `/api/auth/login`, `/api/models`, `/api/servers`, `/api/users`.
 
 Secret boundaries:

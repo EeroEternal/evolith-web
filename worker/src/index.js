@@ -46,6 +46,66 @@ async function hashPassword(password, saltB64) {
   return bytesToB64(bits);
 }
 
+function publicOrigin(env) {
+  return (env.EVOLITH_PUBLIC_URL || "https://evolith.dev").replace(/\/$/, "");
+}
+
+async function sendMail(env, { to, subject, text, html }) {
+  if (!env.EMAIL) return { ok: false, error: "email_binding_missing" };
+  const from = env.EVOLITH_EMAIL_FROM || "noreply@evolith.dev";
+  try {
+    await env.EMAIL.send({ to, from, subject, text, html });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+function mailLayout(title, intro, link, code, footer) {
+  return `<div style="font-family:Inter,-apple-system,'Segoe UI',Roboto,sans-serif;background:#f4f7fb;padding:32px 16px;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;">
+    <div style="background:linear-gradient(120deg,#0f766e,#14b8a6);padding:20px 24px;color:#fff;font-weight:800;letter-spacing:.04em;font-size:16px;">EVOLITH<span style="opacity:.7">.dev</span></div>
+    <div style="padding:26px 24px;color:#0f1e33;font-size:14px;line-height:1.65;">
+      <h2 style="margin:0 0 10px;font-size:18px;color:#0f1e33;">${title}</h2>
+      <p style="margin:0 0 18px;color:#475569;">${intro}</p>
+      <p style="margin:0 0 20px;"><a href="${link}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:11px 18px;border-radius:9px;font-weight:700;">${title}</a></p>
+      <p style="margin:0 0 8px;color:#64748b;font-size:12px;">Or paste this link into your browser:</p>
+      <p style="margin:0 0 16px;word-break:break-all;font-size:12px;color:#334155;"><a href="${link}" style="color:#0f766e;">${link}</a></p>
+      ${code ? `<p style="margin:0 0 8px;color:#64748b;font-size:12px;">Verification code: <strong style="color:#0f1e33;font-size:15px;letter-spacing:.08em;">${code}</strong></p>` : ""}
+      <p style="margin:18px 0 0;color:#94a3b8;font-size:12px;">${footer}</p>
+    </div>
+  </div></div>`;
+}
+
+async function issueEmailToken(ops, { kind, user, expiresInMs }) {
+  const raw = randomHex(32);
+  const tokenHash = await sha256Hex(raw);
+  await ops.createEmailToken({ kind, tokenHash, userId: user.id, email: user.email, expiresAt: Date.now() + expiresInMs });
+  return raw;
+}
+
+async function sendVerificationEmail(env, ops, user) {
+  const token = await issueEmailToken(ops, { kind: "verify", user, expiresInMs: 24 * 3600 * 1000 });
+  const link = `${publicOrigin(env)}/?verify=${token}`;
+  return sendMail(env, {
+    to: user.email,
+    subject: "Verify your Evolith account",
+    text: `Verify your Evolith account: ${link}\n\nThis link expires in 24 hours. If you did not create an account, ignore this email.`,
+    html: mailLayout("Verify your email", "Confirm your email address to activate your Evolith platform account.", link, token, "This link expires in 24 hours. If you did not create this account, ignore this email."),
+  });
+}
+
+async function sendPasswordResetEmail(env, ops, user) {
+  const token = await issueEmailToken(ops, { kind: "reset", user, expiresInMs: 30 * 60 * 1000 });
+  const link = `${publicOrigin(env)}/?reset=${token}`;
+  return sendMail(env, {
+    to: user.email,
+    subject: "Reset your Evolith password",
+    text: `Reset your Evolith password: ${link}\n\nThis link expires in 30 minutes. If you did not request this, ignore this email.`,
+    html: mailLayout("Reset your password", "Use this link to choose a new password for your Evolith account.", link, token, "This link expires in 30 minutes. If you did not request a reset, ignore this email."),
+  });
+}
+
 function parseList(raw) {
   try {
     const parsed = JSON.parse(raw || "[]");
@@ -56,7 +116,13 @@ function parseList(raw) {
 }
 
 function publicUser(user) {
-  return { id: user.id, email: user.email, name: user.name || "", createdAt: user.createdAt };
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name || "",
+    emailVerified: user.emailVerified !== false,
+    createdAt: user.createdAt,
+  };
 }
 
 function publicServer(server, stored) {
@@ -324,7 +390,7 @@ export class JobBoard extends DurableObject {
     const normalized = String(email || "").toLowerCase();
     if (await this.ctx.storage.get(`email:${normalized}`)) return { error: "email_exists" };
     const id = crypto.randomUUID().slice(0, 8);
-    const user = { id, email: normalized, name: String(name || ""), passwordHash, salt, createdAt: Date.now() };
+    const user = { id, email: normalized, name: String(name || ""), passwordHash, salt, emailVerified: false, createdAt: Date.now() };
     await this.ctx.storage.put(`user:${id}`, user);
     await this.ctx.storage.put(`email:${normalized}`, id);
     return { user: publicUser(user) };
@@ -351,6 +417,54 @@ export class JobBoard extends DurableObject {
     await this.ctx.storage.delete(`user:${id}`);
     await this.ctx.storage.delete(`email:${user.email}`);
     return { deleted: true };
+  }
+
+  async updateUser(id, patch) {
+    const user = await this.ctx.storage.get(`user:${id}`);
+    if (!user) return null;
+    const allowed = ["name", "passwordHash", "salt", "emailVerified"];
+    for (const key of allowed) {
+      if (patch[key] !== undefined) user[key] = patch[key];
+    }
+    await this.ctx.storage.put(`user:${id}`, user);
+    return publicUser(user);
+  }
+
+  async createEmailToken({ kind, tokenHash, userId, email, expiresAt }) {
+    await this.ctx.storage.put(`emailtoken:${kind}:${tokenHash}`, { kind, userId, email, expiresAt });
+    return { ok: true };
+  }
+
+  async getEmailToken(kind, tokenHash) {
+    const token = await this.ctx.storage.get(`emailtoken:${kind}:${tokenHash}`);
+    if (!token) return null;
+    if (token.expiresAt < Date.now()) {
+      await this.ctx.storage.delete(`emailtoken:${kind}:${tokenHash}`);
+      return null;
+    }
+    return token;
+  }
+
+  async deleteEmailToken(kind, tokenHash) {
+    await this.ctx.storage.delete(`emailtoken:${kind}:${tokenHash}`);
+    return { ok: true };
+  }
+
+  async deleteSessionsForUser(userId) {
+    const sessions = await this.ctx.storage.list({ prefix: "session:" });
+    for (const [key, session] of sessions) {
+      if (session.userId === userId) await this.ctx.storage.delete(key);
+    }
+    return { ok: true };
+  }
+
+  async allowEmail(email, cooldownSeconds = 30) {
+    const key = `mailcooldown:${String(email || "").toLowerCase()}`;
+    const last = await this.ctx.storage.get(key);
+    const now = Date.now();
+    if (last && now - last < cooldownSeconds * 1000) return false;
+    await this.ctx.storage.put(key, now);
+    return true;
   }
 
   async createSession({ tokenHash, userId, expiresAt }) {
@@ -435,7 +549,7 @@ function stub(env) {
 
 function opsStub(env) {
   // new DO instance created after this deploy, so it runs the latest JobBoard code
-  return env.JOBS.get(env.JOBS.idFromName("ops-v2"));
+  return env.JOBS.get(env.JOBS.idFromName("ops-v3"));
 }
 
 export default {
@@ -506,10 +620,14 @@ async function route(req, env, board, ops, path) {
     const passwordHash = await hashPassword(password, salt);
     const created = await ops.createUser({ email, name, passwordHash, salt });
     if (created.error) return json({ error: created.error }, 409);
-    const token = randomHex(32);
-    const tokenHash = await sha256Hex(token);
-    await ops.createSession({ tokenHash, userId: created.user.id, expiresAt: Date.now() + SESSION_DAYS * 86400000 });
-    return json({ token, user: created.user }, 201);
+    const stored = await ops.getUser(created.user.id);
+    const sent = await sendVerificationEmail(env, ops, stored);
+    return json({
+      user: created.user,
+      email_verified: false,
+      email_sent: sent.ok,
+      email_error: sent.ok ? "" : sent.error,
+    }, 201);
   }
   if (path === "/api/auth/login" && req.method === "POST") {
     let body;
@@ -520,10 +638,67 @@ async function route(req, env, board, ops, path) {
     if (!user) return json({ error: "invalid_credentials" }, 401);
     const hash = await hashPassword(password, user.salt);
     if (!safeEqual(hash, user.passwordHash)) return json({ error: "invalid_credentials" }, 401);
+    if (user.emailVerified === false) return json({ error: "email_not_verified", email: user.email }, 403);
     const token = randomHex(32);
     const tokenHash = await sha256Hex(token);
     await ops.createSession({ tokenHash, userId: user.id, expiresAt: Date.now() + SESSION_DAYS * 86400000 });
     return json({ token, user: publicUser(user) });
+  }
+  if (path === "/api/auth/verify" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const raw = String(body.token || "").trim();
+    if (!raw) return json({ error: "missing_token" }, 400);
+    const tokenHash = await sha256Hex(raw);
+    const token = await ops.getEmailToken("verify", tokenHash);
+    if (!token) return json({ error: "invalid_or_expired_token" }, 400);
+    const user = await ops.getUser(token.userId) || await ops.getUserByEmail(token.email);
+    await ops.deleteEmailToken("verify", tokenHash);
+    if (!user) return json({ error: "invalid_or_expired_token" }, 400);
+    await ops.updateUser(user.id, { emailVerified: true });
+    const sessionToken = randomHex(32);
+    const sessionHash = await sha256Hex(sessionToken);
+    await ops.createSession({ tokenHash: sessionHash, userId: user.id, expiresAt: Date.now() + SESSION_DAYS * 86400000 });
+    return json({ token: sessionToken, user: publicUser({ ...user, emailVerified: true }) });
+  }
+  if (path === "/api/auth/resend-verification" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const email = String(body.email || "").trim().toLowerCase();
+    const user = await ops.getUserByEmail(email);
+    if (!user || user.emailVerified !== false) return json({ ok: true });
+    if (!(await ops.allowEmail(`verify:${email}`, 30))) return json({ ok: true, throttled: true });
+    const sent = await sendVerificationEmail(env, ops, user);
+    return json({ ok: true, email_sent: sent.ok, email_error: sent.ok ? "" : sent.error });
+  }
+  if (path === "/api/auth/forgot-password" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const email = String(body.email || "").trim().toLowerCase();
+    const user = await ops.getUserByEmail(email);
+    if (!user || !EMAIL_RE.test(email)) return json({ ok: true });
+    if (!(await ops.allowEmail(`reset:${email}`, 30))) return json({ ok: true, throttled: true });
+    const sent = await sendPasswordResetEmail(env, ops, user);
+    return json({ ok: true, email_sent: sent.ok });
+  }
+  if (path === "/api/auth/reset-password" && req.method === "POST") {
+    let body;
+    try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const raw = String(body.token || "").trim();
+    const password = String(body.password || "");
+    if (!raw) return json({ error: "missing_token" }, 400);
+    if (password.length < 8 || password.length > 200) return json({ error: "password must be at least 8 characters" }, 400);
+    const tokenHash = await sha256Hex(raw);
+    const token = await ops.getEmailToken("reset", tokenHash);
+    if (!token) return json({ error: "invalid_or_expired_token" }, 400);
+    const user = await ops.getUser(token.userId) || await ops.getUserByEmail(token.email);
+    await ops.deleteEmailToken("reset", tokenHash);
+    if (!user) return json({ error: "invalid_or_expired_token" }, 400);
+    const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+    const passwordHash = await hashPassword(password, salt);
+    await ops.updateUser(user.id, { passwordHash, salt });
+    await ops.deleteSessionsForUser(user.id);
+    return json({ ok: true });
   }
   if (path === "/api/auth/logout" && req.method === "POST") {
     const authResult = await requireUser(req, env, ops);

@@ -17,6 +17,10 @@ const state = {
   user: null,
   authMode: "login",
   authError: "",
+  notice: "",
+  pendingEmail: "",
+  resetToken: "",
+  verifyToken: "",
   meta: null,
   overview: null,
   jobs: [],
@@ -274,7 +278,32 @@ function statusPill(status) {
 
 /* ---------- Auth ---------- */
 function viewAuth() {
-  const isLogin = state.authMode === "login";
+  const mode = state.authMode;
+  const isLogin = mode === "login";
+  const isRegister = mode === "register";
+  const isForgot = mode === "forgot";
+  const isReset = mode === "reset";
+  const isVerify = mode === "verify";
+  const field = (label, id, type, placeholder, autocomplete) =>
+    `<label class="field">${label} <input id="${id}" type="${type}" autocomplete="${autocomplete || "off"}" placeholder="${placeholder}" /></label>`;
+  const formHtml = isVerify ? `
+      <div class="callout mt-16">${esc(state.notice || `We sent a verification link to ${state.pendingEmail || "your email"}. Open it to activate your account.`)}</div>
+      <div class="row mt-16">
+        <button class="btn btn-primary" data-action="resend-verify">Resend verification email</button>
+        <button class="btn btn-ghost" data-action="auth-mode" data-mode="login">Back to sign in</button>
+      </div>` : `
+      <form id="auth-form" class="auth-form mt-16" onsubmit="return false">
+        ${isRegister ? field("Name", "auth-name", "text", "Your name", "name") : ""}
+        ${isReset ? "" : field("Email", "auth-email", "text", "you@example.com", "email")}
+        ${isLogin ? field("Password", "auth-password", "password", "Password", "current-password") : ""}
+        ${isRegister ? field("Password", "auth-password", "password", "At least 8 characters", "new-password") : ""}
+        ${isForgot ? `<p class="hint">We will email a password reset link if an account exists for that address.</p>` : ""}
+        ${isReset ? field("New password", "auth-password", "password", "At least 8 characters", "new-password") + field("Confirm password", "auth-password-2", "password", "Repeat new password", "new-password") : ""}
+        <p id="auth-error" class="error-text">${esc(state.authError || "")}</p>
+        <button class="btn btn-primary btn-lg btn-block" data-action="auth-submit">${isLogin ? "Sign in" : isRegister ? "Create account" : isForgot ? "Send reset link" : "Set new password"}</button>
+        ${isLogin ? `<div class="row" style="justify-content:space-between"><button class="link-btn" data-action="auth-mode" data-mode="forgot">Forgot password?</button>${state.pendingEmail ? `<button class="link-btn" data-action="resend-verify">Resend verification</button>` : ""}</div>` : ""}
+        ${isForgot || isReset ? `<button class="link-btn" data-action="auth-mode" data-mode="login">← Back to sign in</button>` : ""}
+      </form>`;
   return `
     <div class="auth-layout">
       <section class="hero" style="margin:0">
@@ -282,26 +311,21 @@ function viewAuth() {
         <h1>Optimize GPU inference with measured, gate-approved successors.</h1>
         <p>Create an account to manage GPU servers, register models, run bounded recursive self-improvement campaigns and publish approved artifacts to Aliyun ACR.</p>
         <div class="feature-list">
-          <div class="feature-item"><span class="feature-check">✓</span><div><strong>Account control plane</strong><div class="hint">Encrypted password hashing (PBKDF2-SHA256), 30-day sessions and per-user audit trail on every run.</div></div></div>
+          <div class="feature-item"><span class="feature-check">✓</span><div><strong>Verified accounts</strong><div class="hint">Email verification via Cloudflare Email Service, PBKDF2-SHA256 passwords, 30-day sessions and password reset links.</div></div></div>
           <div class="feature-item"><span class="feature-check">✓</span><div><strong>Dynamic GPU servers &amp; models</strong><div class="hint">Register RTX 5090 / SM120 servers and model checkpoints from the UI; the Railway runner receives allowlisted job configs only.</div></div></div>
           <div class="feature-item"><span class="feature-check">✓</span><div><strong>Fail-closed promotion gate</strong><div class="hint">&gt;3% gain, 99% paired-bootstrap lower bound, CV ≤10%, 5 AB/BA pairs and 64 exact tokens before any image is pushed.</div></div></div>
         </div>
       </section>
       <section class="card auth-panel">
-        <div class="auth-tabs">
+        ${isReset || isForgot || isVerify ? "" : `<div class="auth-tabs">
           <button class="${isLogin ? "active" : ""}" data-action="auth-mode" data-mode="login">Sign in</button>
-          <button class="${!isLogin ? "active" : ""}" data-action="auth-mode" data-mode="register">Create account</button>
-        </div>
-        <h2>${isLogin ? "Welcome back" : "Create your account"}</h2>
-        <p class="muted">${isLogin ? "Sign in to launch workflows and manage infrastructure." : "The first account starts the platform workspace; all accounts can manage servers and models."}</p>
-        <form id="auth-form" class="auth-form mt-16" onsubmit="return false">
-          ${isLogin ? "" : `<label class="field">Name <input id="auth-name" type="text" autocomplete="name" placeholder="Your name" /></label>`}
-          <label class="field">Email <input id="auth-email" type="text" autocomplete="email" placeholder="you@example.com" /></label>
-          <label class="field">Password <input id="auth-password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" placeholder="${isLogin ? "Password" : "At least 8 characters"}" /></label>
-          <p id="auth-error" class="error-text">${esc(state.authError || "")}</p>
-          <button class="btn btn-primary btn-lg btn-block" data-action="auth-submit">${isLogin ? "Sign in" : "Create account"}</button>
-        </form>
-        <div class="hint mt-16">${isLogin ? "No account yet? Switch to Create account above." : "Passwords are hashed before storage; session tokens stay in this browser."}</div>
+          <button class="${isRegister ? "active" : ""}" data-action="auth-mode" data-mode="register">Create account</button>
+        </div>`}
+        <h2>${isLogin ? "Welcome back" : isRegister ? "Create your account" : isForgot ? "Reset your password" : isReset ? "Choose a new password" : "Verify your email"}</h2>
+        <p class="muted">${isLogin ? "Sign in to launch workflows and manage infrastructure." : isRegister ? "We will email you a verification link before your account becomes active." : isForgot ? "Enter your account email to receive a 30-minute reset link." : isReset ? "Your reset link is valid for 30 minutes." : "Click the link in your inbox to activate your account."}</p>
+        ${state.notice && !isVerify ? `<div class="callout mt-16">${esc(state.notice)}</div>` : ""}
+        ${formHtml}
+        <div class="hint mt-16">Passwords are hashed before storage; session tokens stay in this browser. Emails are sent by <code>noreply@evolith.dev</code>.</div>
       </section>
     </div>`;
 }
@@ -897,30 +921,79 @@ async function finishAuth(data) {
 }
 
 async function authSubmit() {
-  const email = ($("#auth-email")?.value || "").trim();
+  const email = ($("#auth-email")?.value || "").trim().toLowerCase();
   const password = $("#auth-password")?.value || "";
+  const password2 = $("#auth-password-2")?.value || "";
   const name = ($("#auth-name")?.value || "").trim();
   const errorEl = $("#auth-error");
-  if (!email || !password) {
-    if (errorEl) errorEl.textContent = "Email and password are required.";
-    return;
+  const fail = (message) => {
+    state.authError = message;
+    if (errorEl) errorEl.textContent = message;
+  };
+  state.authError = "";
+  if (state.authMode === "verify") return;
+  if (state.authMode !== "reset" && !email) return fail("Email is required.");
+  if (state.authMode !== "forgot" && !password) return fail("Password is required.");
+  if ((state.authMode === "register" || state.authMode === "reset") && password.length < 8) {
+    return fail("Password must be at least 8 characters.");
   }
-  if (state.authMode === "register" && password.length < 8) {
-    if (errorEl) errorEl.textContent = "Password must be at least 8 characters.";
-    return;
+  if (state.authMode === "reset" && password !== password2) {
+    return fail("Passwords do not match.");
   }
   try {
-    const data = state.authMode === "register"
-      ? await api("/api/auth/register", { method: "POST", body: { email, password, name } })
-      : await api("/api/auth/login", { method: "POST", body: { email, password } });
-    await finishAuth(data);
-    toast(state.authMode === "register" ? "Account created" : "Signed in");
+    if (state.authMode === "register") {
+      const data = await api("/api/auth/register", { method: "POST", body: { email, password, name } });
+      state.authMode = "verify";
+      state.pendingEmail = email;
+      state.notice = data.email_sent
+        ? `We sent a verification link to ${email}. Open it to activate your account.`
+        : `Account created, but the verification email could not be sent (${data.email_error || "mail error"}). Use resend below.`;
+      render(true);
+      toast("Verification email sent");
+      return;
+    }
+    if (state.authMode === "login") {
+      const data = await api("/api/auth/login", { method: "POST", body: { email, password } });
+      state.pendingEmail = "";
+      state.notice = "";
+      await finishAuth(data);
+      toast("Signed in");
+      return;
+    }
+    if (state.authMode === "forgot") {
+      await api("/api/auth/forgot-password", { method: "POST", body: { email } });
+      state.authMode = "login";
+      state.notice = `If an account exists for ${email}, a password reset link has been sent.`;
+      state.pendingEmail = email;
+      render(true);
+      toast("Reset email requested");
+      return;
+    }
+    if (state.authMode === "reset") {
+      await api("/api/auth/reset-password", { method: "POST", body: { token: state.resetToken, password } });
+      state.resetToken = "";
+      state.authMode = "login";
+      state.notice = "Password updated. Sign in with your new password.";
+      state.authError = "";
+      history.replaceState({}, "", location.pathname + location.hash);
+      render(true);
+      toast("Password updated");
+    }
   } catch (error) {
     let message = describeAuthError(error);
     if (error.message === "invalid_credentials") message = "Invalid email or password.";
     if (error.message === "email_exists") message = "An account with this email already exists.";
-    state.authError = message;
-    if (errorEl) errorEl.textContent = message;
+    if (error.message === "email_not_verified") {
+      state.pendingEmail = email;
+      message = "Your email is not verified yet. Open the link we sent, or request a new one below.";
+      state.authError = message;
+      render(true);
+      const el = $("#auth-error");
+      if (el) el.textContent = message;
+      return;
+    }
+    if (error.message === "invalid_or_expired_token") message = "This link is invalid or has expired. Request a new one.";
+    fail(message);
   }
 }
 
@@ -934,13 +1007,30 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (action === "auth-mode") {
-    state.authMode = target.dataset.mode === "register" ? "register" : "login";
+    state.authMode = ["register", "forgot", "reset", "verify"].includes(target.dataset.mode) ? target.dataset.mode : "login";
     state.authError = "";
+    state.notice = "";
     render(true);
     return;
   }
   if (action === "auth-submit") {
     await authSubmit();
+    return;
+  }
+  if (action === "resend-verify") {
+    const email = state.pendingEmail || ($("#auth-email")?.value || "").trim();
+    if (!email) { toast("Enter your email first"); return; }
+    try {
+      const res = await api("/api/auth/resend-verification", { method: "POST", body: { email } });
+      state.pendingEmail = email;
+      state.notice = res.throttled
+        ? "Please wait a moment before requesting another verification email."
+        : res.email_sent === false ? `Could not send email: ${res.email_error || "mail error"}` : `Verification email sent to ${email}.`;
+      render(true);
+      toast(state.notice);
+    } catch (error) {
+      toast(`Resend failed: ${error.message}`);
+    }
     return;
   }
   if (action === "logout") {
@@ -1156,6 +1246,33 @@ window.addEventListener("hashchange", () => {
 });
 
 (async function init() {
+  const params = new URLSearchParams(location.search);
+  const verifyToken = params.get("verify");
+  const resetToken = params.get("reset");
+  if (resetToken) {
+    state.authMode = "reset";
+    state.resetToken = resetToken;
+  }
+  if (verifyToken) {
+    state.verifyToken = verifyToken;
+    try {
+      const data = await api("/api/auth/verify", { method: "POST", body: { token: verifyToken } });
+      history.replaceState({}, "", location.pathname + location.hash);
+      await finishAuth(data);
+      toast("Email verified — welcome to Evolith");
+    } catch (error) {
+      history.replaceState({}, "", location.pathname + location.hash);
+      state.authMode = "login";
+      state.authError = error.message === "invalid_or_expired_token"
+        ? "This verification link is invalid or expired. Sign in to request a new one."
+        : describeAuthError(error);
+      await refreshAll(true);
+    }
+    setInterval(() => {
+      if (!document.hidden) refreshAll();
+    }, 4000);
+    return;
+  }
   if (state.session) {
     try {
       const me = await api("/api/auth/me");
