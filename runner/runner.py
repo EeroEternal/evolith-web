@@ -28,6 +28,11 @@ REPO = Path(os.environ.get("EVOLITH_REPO_DIR", "/opt/evolith")).resolve()
 STATE = Path(os.environ.get("EVOLITH_RUNNER_STATE", "/tmp/evolith-runner")).resolve()
 POLL_SECONDS = float(os.environ.get("EVOLITH_POLL_SECONDS", "5"))
 RUNNER_NAME = os.environ.get("EVOLITH_RUNNER_NAME", socket.gethostname())
+# auto = try nvidia-smi then npu-smi; nvidia|npu = only that probe; none = skip
+GPU_PROBE = os.environ.get("EVOLITH_GPU_PROBE", "auto").strip().lower()
+if GPU_PROBE not in {"auto", "nvidia", "npu", "none"}:
+    print(f"[runner] unknown EVOLITH_GPU_PROBE={GPU_PROBE!r}, using auto", file=sys.stderr, flush=True)
+    GPU_PROBE = "auto"
 
 
 def servers() -> dict:
@@ -252,6 +257,75 @@ def run_job(job: dict) -> None:
     raise ValueError(f"no optimization adapter configured for target {target!r}")
 
 
+def parse_devices(kind: str, text: str) -> list[dict]:
+    """Parse accelerator inventory from `nvidia-smi -L` or `npu-smi info` output."""
+    devices: list[dict] = []
+    if kind == "nvidia":
+        for line in text.splitlines():
+            match = re.match(r"GPU\s+(\d+):\s*(.+)", line.strip())
+            if not match:
+                continue
+            name, _, uuid = match.group(2).partition(" (")
+            devices.append({
+                "index": int(match.group(1)),
+                "name": name.strip(),
+                "uuid": uuid.rstrip(")"),
+            })
+        return devices
+    seen: set[int] = set()
+    for line in text.splitlines():
+        fields = [part.strip() for part in line.strip().strip("|").split("|")]
+        if len(fields) < 2:
+            continue
+        index = None
+        name = ""
+        health = ""
+        if fields[0].isdigit() and fields[1]:
+            # 950PR / new npu-smi: | 0 | Ascend950PR | OK | ...
+            index, name = int(fields[0]), fields[1]
+            health = fields[2] if len(fields) > 2 else ""
+        else:
+            # legacy 910/310 layout: | 0   910B3   | OK | ...
+            legacy = re.match(r"^(\d+)\s+((?:Ascend)?[0-9]{3}\S*)$", fields[0])
+            if legacy:
+                index, name = int(legacy.group(1)), legacy.group(2)
+                health = fields[1]
+        if index is None or not name or index in seen or name.lower() == "name":
+            continue
+        if not re.search(r"[A-Za-z]", name):
+            # process/occupancy tables reuse the NPU index column; PIDs are digits only
+            continue
+        seen.add(index)
+        devices.append({"index": index, "name": name, "health": health})
+    return devices
+
+
+ACCELERATOR_PROBES = {
+    "nvidia": "nvidia-smi -L",
+    "npu": "npu-smi info",
+}
+
+
+def probe_accelerators(server: dict) -> dict:
+    """Detect NVIDIA GPUs or Ascend NPUs over SSH; raise when nothing answers."""
+    order = [GPU_PROBE] if GPU_PROBE in ACCELERATOR_PROBES else list(ACCELERATOR_PROBES)
+    if GPU_PROBE == "none":
+        return {"kind": "none", "devices": [], "probe": "skipped"}
+    errors: list[str] = []
+    for kind in order:
+        command = ACCELERATOR_PROBES[kind]
+        proc = ssh_run(server, command, timeout=45)
+        if proc.returncode != 0:
+            detail = proc.stderr.decode(errors="replace") + proc.stdout.decode(errors="replace")
+            errors.append(f"{command}: {tail(detail, 300)}")
+            continue
+        devices = parse_devices(kind, proc.stdout.decode(errors="replace"))
+        if devices:
+            return {"kind": kind, "devices": devices, "probe": command}
+        errors.append(f"{command}: no devices found")
+    raise RuntimeError("no accelerator probe succeeded: " + " | ".join(errors))
+
+
 def preflight(job: dict, server: dict | None) -> None:
     job_id = job["id"]
     cli = cli_cmd()
@@ -267,12 +341,12 @@ def preflight(job: dict, server: dict | None) -> None:
     }
     if server is not None:
         try:
-            ssh = ssh_run(server, "nvidia-smi -L", timeout=45)
-            if ssh.returncode != 0:
-                raise RuntimeError(tail(ssh.stderr.decode(errors="replace") + ssh.stdout.decode(errors="replace")))
-            lines = [ln for ln in ssh.stdout.decode(errors="replace").splitlines() if ln.strip()]
-            result["gpu_checked"] = True
-            result["gpus"] = lines[:16]
+            probe = probe_accelerators(server)
+            result["gpu_checked"] = probe["kind"] != "none"
+            result["accelerator"] = probe["kind"] if probe["kind"] != "none" else "skipped"
+            result["probe"] = probe["probe"]
+            result["device_count"] = len(probe["devices"])
+            result["devices"] = probe["devices"][:16]
         except Exception as exc:
             raise RuntimeError(f"GPU server {job['server']!r} preflight failed: {exc}") from exc
     else:

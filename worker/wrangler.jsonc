@@ -31,7 +31,7 @@
     "EVOLITH_ACR_PUBLIC": "crpi-gypmpeezce9cnlw4.cn-hangzhou.personal.cr.aliyuncs.com/xengine/xengine",
     "EVOLITH_MODELS": "[]",
     "EVOLITH_SERVERS": "[]",
-    "EVOLITH_TARGETS": "[{\"id\":\"preflight\",\"label\":\"Preflight\",\"description\":\"Checks the Railway runner, evolith CLI and SSH/nvidia-smi on the selected GPU server. Performs no optimization.\"}]",
+    "EVOLITH_TARGETS": "[{\"id\":\"preflight\",\"label\":\"Preflight\",\"description\":\"Checks the runner, evolith CLI and SSH accelerator probe (nvidia-smi or npu-smi) on the selected server. Performs no optimization.\"}]",
     "EVOLITH_EMAIL_FROM": "noreply@evolith.dev"
   },
   "send_email": [
